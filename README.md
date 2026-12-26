@@ -19,6 +19,8 @@ export PATH="${bin:-$(go env GOPATH)/bin}:$PATH"
 pipec version
 ```
 
+If your Go proxy still serves a version that requires the `run` subcommand, install the tested revision with `go install github.com/bpradana/pipec@5c5f17617c4f`.
+
 Keep Go on PATH for compilation and cached runs. The first build may download dependencies. Compiled executables run without Go. External stages require their programs on the target machine.
 
 ## Try it
@@ -101,11 +103,11 @@ pipec build -o users "jq -r '.user' | sort | uniq -c"
 - **Trust boundary.** Only compile trusted pipelines. An external stage can run arbitrary programs with your permissions. Use a trusted PATH and pin dependencies in your deployment environment. Pipeline literals appear in generated source, binaries and caches. Keep tokens and passwords out of them.
 - **Memory.** Long records and individual JSON values must fit in memory. Frequency counting retains distinct keys without disk spill. Set `PIPEC_MAX_KEYS=100000 ./users < events.jsonl` to fail when a new key would exceed that limit. The default is unlimited. Use process memory and time limits for large jobs.
 - **Cache.** On Linux, `run` stores executables under `$XDG_CACHE_HOME/pipec` or `~/.cache/pipec`. The directory must be private to its owner. Builds publish by atomic rename. Remove unused entries when idle. There is no automatic eviction. For deployment, prefer a prebuilt binary and check its exit status before publishing results.
-- **Performance.** [Benchmarks and raw timings](bench/README.md) include both wins and regressions. Compilation can dominate short jobs. Generic gojq can cost more than system jq.
+- **Performance.** [31-case benchmark](bench/matrix.md) and [methodology](bench/README.md) include both wins and regressions. Compilation can dominate short jobs. Generic gojq can cost more than system jq.
 
 ## Develop
 
-Install [mise](https://mise.jdx.dev/), Bash, GNU coreutils, GNU grep, jq, curl, wget and Python 3. Race tests also need a C compiler. Review mise.toml before trusting the checkout.
+Install [mise](https://mise.jdx.dev/), Bash, GNU coreutils, GNU grep, jq, curl, wget and Python 3.11 or later. Race tests also need a C compiler. Review mise.toml before trusting the checkout.
 
 ```sh
 git clone https://github.com/bpradana/pipec.git
@@ -115,6 +117,7 @@ mise install
 mise run check
 mise run race
 mise run bench
+mise run bench-full
 ```
 
 Run `mise run fmt` to apply gofmt, goimports, and lint fixes including `wsl_v5`. The CLI builds to `bin/pipec`. Tests compare stdout with real utilities and exercise HTTP downloads through a loopback server. The benchmark writes `bin/results.json`. For a quick check, use `ROWS=20000 RUNS=1 mise run bench`.

@@ -26,3 +26,7 @@ run = "go vet ./..."
 
 [tasks.race]
 run = "go test -race -count=1 ./..."
+
+[tasks.bench-full]
+depends = ["build"]
+run = "python3 -B bench/matrix.py && python3 bench/report.py bin/matrix.json > bin/matrix.md"
