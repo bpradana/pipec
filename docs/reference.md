@@ -76,9 +76,14 @@ Use LF-delimited text without NULs. Regexes use Go's Unicode matching. Backrefer
 
 ## Parallelism and memory
 
-Regular files of at least 16 MiB can use up to eight workers for associative reductions, subject to GOMAXPROCS and one worker per 8 MiB. Filtered head uses ordered windows for large limits. General jq queries on large regular files evaluate batches in input order. Streaming input stays serial within each group. Numeric sort parses numbers once, sorts chunks concurrently and merges them. Numeric sort followed by head uses a bounded heap.
+Regular files of at least 16 MiB can use up to eight workers for associative reductions, subject to GOMAXPROCS and one worker per 8 MiB. Filtered head uses ordered windows for large limits. General jq queries on large regular files evaluate batches in input order. Streaming input stays serial within each group. Numeric sort followed by head uses a bounded heap.
 
-Frequency and unique queries use hash tables or sorted batches. Grouped top-N limits the final selection only. Plain sort buffers all rows. Large individual records and JSON results must fit in memory.
+For a regular file of at least 256 KiB with no preceding transformations, pipec can sort up to 16,777,216 rows with a bytewise radix sort. Each key takes eight bytes, with a second eight-byte slot per row for sorting. The following forms qualify.
+
+- `sort -u` and `sort | uniq -c` accept keys up to eight bytes long without NULs. An initial sample with many duplicates favors hash aggregation. A distinct-key limit disables radix sorting.
+- `sort -n` and `sort -rn` accept signed 64-bit integers written in canonical decimal form, such as `0`, `12` and `-42`.
+
+If any row cannot be represented exactly, pipec rereads the file from its starting offset before writing output. The general numeric comparator preserves decimal precision and breaks ties by the entire line. General frequency and unique queries use hash tables or sorted batches. Grouped top-N limits the final selection only. Plain sort buffers all rows. Large individual records and JSON results must fit in memory.
 
 - `--jobs N` sets Go parallelism. Use 1 for a serial comparison.
 - `--max-keys N` overrides `PIPEC_MAX_KEYS` and makes aggregation serial so the limit applies across the input.

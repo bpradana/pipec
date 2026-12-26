@@ -1,6 +1,6 @@
 # Development
 
-Install mise, Bash, GNU coreutils, GNU grep, jq, curl, wget and Python 3.11 or later. Race tests need a C compiler. Review mise.toml before trusting the checkout.
+Install mise, Bash, GNU coreutils, GNU grep, jq, curl, wget and Python 3.11 or later. The differential tests need a jq build that preserves decimal literals. Check that `echo 1.0 | jq -c .` prints `1.0`. Race tests need a C compiler. Review mise.toml before trusting the checkout.
 
 ```sh
 git clone https://github.com/bpradana/pipec.git

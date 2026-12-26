@@ -40,15 +40,7 @@ func (a *accumulator) addFrequency(line []byte) {
 		r.sampled = true
 		orderKeys(r.batch)
 
-		unique := 1
-
-		for i := 1; i < len(r.batch); i++ {
-			if r.batch[i] != r.batch[i-1] {
-				unique++
-			}
-		}
-
-		if unique <= probeRows/2 {
+		if duplicateHeavy(r.batch) {
 			for _, key := range r.batch {
 				a.keys[key]++
 			}
@@ -65,6 +57,19 @@ func (a *accumulator) addFrequency(line []byte) {
 	if len(r.batch) == batchRows || r.arena.Len() >= 4<<20 {
 		r.flush()
 	}
+}
+
+// The sample must already be sorted.
+func duplicateHeavy[T comparable](sample []T) bool {
+	distinct := 1
+
+	for i := 1; i < len(sample); i++ {
+		if sample[i] != sample[i-1] {
+			distinct++
+		}
+	}
+
+	return distinct <= len(sample)/2
 }
 
 func (r *frequencyRuns) flush() {
@@ -202,6 +207,16 @@ func (a *accumulator) finishRuns() {
 	}
 }
 
+// Format a count in a field at least seven bytes wide. The caller
+// reserves 28 bytes for padding, uint64 digits and the space separator.
+func frequencyPrefix(buf []byte, count uint64) []byte {
+	digits := strconv.AppendUint(buf[7:7], count, 10)
+	start := min(7, len(digits))
+	copy(buf[start:7], "       ")
+
+	return append(buf[start:7+len(digits)], ' ')
+}
+
 func writeFrequency(out *bufio.Writer, key string, count uint64) error {
 	if out.Available() < 28 {
 		if err := out.Flush(); err != nil {
@@ -209,14 +224,7 @@ func writeFrequency(out *bufio.Writer, key string, count uint64) error {
 		}
 	}
 
-	buf := out.AvailableBuffer()
-	// Format directly into the writer buffer.
-	digits := strconv.AppendUint(buf[7:7], count, 10)
-	start := min(7, len(digits))
-	copy(buf[start:7], "       ")
-
-	prefix := buf[start : 7+len(digits)]
-	if _, err := out.Write(append(prefix, ' ')); err != nil {
+	if _, err := out.Write(frequencyPrefix(out.AvailableBuffer(), count)); err != nil {
 		return err
 	}
 

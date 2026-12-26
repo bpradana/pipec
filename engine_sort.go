@@ -35,6 +35,10 @@ func decimal(s string) (negative bool, whole, fraction string) {
 }
 
 func (a *accumulator) finish() error {
+	if a.packed != nil {
+		return a.writePacked()
+	}
+
 	switch a.Sink {
 	case "top":
 		return a.writeTop()

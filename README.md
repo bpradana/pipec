@@ -6,9 +6,9 @@
 pipec "cut -d' ' -f3 | sort | uniq -c | sort -rn | head -n 10" < access.log
 ```
 
-On one million log lines, pipec found the ten most frequent users in **47.12 ms**. Bash with GNU tools took 315.78 ms on the same Linux ARM64 host. pipec counts users in parallel and keeps ten candidates for the final sort.
+On one million log lines, pipec found the ten most frequent users in **47.03 ms**. Bash with GNU tools took 306.71 ms on the same Linux ARM64 host. pipec counts users in parallel and keeps ten candidates for the final sort.
 
-[![pipec ran faster than Bash on 38 of 41 workloads. Median speedup 3.33×, peak 7.75×.](bench/speedup.svg)](bench/matrix.md)
+[![pipec ran faster than Bash on 40 of 41 workloads. Median speedup 3.39×, peak 10.38×.](bench/speedup.svg)](bench/matrix.md)
 
 [Install](#install) · [Examples](#examples) · [Benchmarks](#benchmarks) · [Command reference](docs/reference.md) · [Development](docs/development.md)
 
@@ -80,20 +80,20 @@ pipec build -o count-errors 'grep -F ERROR | wc -l'
 
 ## Benchmarks
 
-On Linux ARM64, the direct CLI ran faster than Bash with GNU tools on **38 of 41 workloads**. The median speedup was **3.33×**. GNU tools ran faster on shuffled unique keys, shuffled frequency counts and full numeric sorts.
+On Linux ARM64, the direct CLI ran faster than Bash with GNU tools on **40 of 41 workloads**. The median speedup was **3.39×**. Bash was faster on the 100-line filter pipeline.
 
 | Workload | Input | Bash | pipec | Speedup |
 | --- | ---: | ---: | ---: | ---: |
-| Filter and extract fields | 100 lines | 2.31 ms | 1.99 ms | 1.16× |
-| Filter and extract fields | 3M lines | 429.69 ms | 57.52 ms | 7.47× |
-| Top 10 users | 1M lines | 315.78 ms | 47.12 ms | 6.70× |
-| Project two JSON fields and count lines | 100K objects | 341.34 ms | 62.08 ms | 5.50× |
-| Sort unique shuffled keys | 2M keys | 222.57 ms | 664.05 ms | 0.34× |
-| Count frequencies of shuffled keys | 2M keys | 369.77 ms | 684.00 ms | 0.54× |
-| Sort integers in descending order | 1M integers | 162.56 ms | 443.29 ms | 0.37× |
-| Select the ten largest integers | 1M integers | 95.67 ms | 69.17 ms | 1.38× |
+| Filter and extract fields | 100 lines | 1.42 ms | 1.66 ms | 0.85× |
+| Filter and extract fields | 3M lines | 533.02 ms | 51.34 ms | 10.38× |
+| Top 10 users | 1M lines | 306.71 ms | 47.03 ms | 6.52× |
+| Project two JSON fields and count lines | 100K objects | 339.76 ms | 62.58 ms | 5.43× |
+| Sort unique shuffled keys | 2M keys | 254.27 ms | 96.92 ms | 2.62× |
+| Count frequencies of shuffled keys | 2M keys | 376.71 ms | 120.45 ms | 3.13× |
+| Sort integers in descending order | 1M integers | 159.95 ms | 82.52 ms | 1.94× |
+| Select the ten largest integers | 1M integers | 95.53 ms | 69.29 ms | 1.38× |
 
-The last two rows use the same shuffled integers. A full numeric sort orders every row. Adding `head -n 10` lets pipec keep a bounded heap of ten values.
+The shuffled inputs contain short decimal strings. pipec can use [radix sorting](docs/reference.md#parallelism-and-memory) for these regular files. The last two rows use the same integers. Adding `head -n 10` lets pipec keep a bounded heap of ten values.
 
 Each time is the median of seven runs including startup, with warm caches and `GOMAXPROCS=6`. The harness checks output length and SHA-256 against Bash before timing. Ratios above 1× favor pipec. Results depend on the input, hardware and workload.
 

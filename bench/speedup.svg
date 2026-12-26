@@ -1,65 +1,65 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 390" role="img" aria-labelledby="title desc">
   <title id="title">pipec CLI speedup over Bash</title>
-  <desc id="desc">38 of 41 workloads faster. Sorted ratios from 0.34 to 7.75 times Bash speed.</desc>
+  <desc id="desc">40 of 41 workloads faster. Sorted ratios from 0.85 to 10.38 times Bash speed.</desc>
   <rect width="1000" height="390" rx="20" fill="#0c1924"/>
   <g font-family="DejaVu Sans, sans-serif" fill="#ecf6ff">
-    <text x="42" y="76" font-size="54" font-weight="bold" letter-spacing="-2">38/41</text>
+    <text x="42" y="76" font-size="54" font-weight="bold" letter-spacing="-2">40/41</text>
     <text x="44" y="109" fill="#a5bfce" font-size="20">Workloads faster</text>
-    <text x="360" y="76" font-size="54" font-weight="bold" letter-spacing="-2">3.33×</text>
+    <text x="360" y="76" font-size="54" font-weight="bold" letter-spacing="-2">3.39×</text>
     <text x="362" y="109" fill="#a5bfce" font-size="20">Median speedup</text>
-    <text x="680" y="76" font-size="54" font-weight="bold" letter-spacing="-2">7.75×</text>
+    <text x="680" y="76" font-size="54" font-weight="bold" letter-spacing="-2">10.38×</text>
     <text x="682" y="109" fill="#a5bfce" font-size="20">Peak speedup</text>
     <path d="M321 38v76" stroke="#2c4354" stroke-width="2"/>
     <path d="M641 38v76" stroke="#2c4354" stroke-width="2"/>
-    <line x1="88" y1="303.00" x2="958" y2="303.00" stroke="#adc4d2" stroke-dasharray="5 5"/>
-    <text x="73" y="309.00" text-anchor="end" font-size="16" fill="#a5bfce">1×</text>
-    <line x1="88" y1="281.00" x2="958" y2="281.00" stroke="#304658" stroke-dasharray="5 5"/>
-    <text x="73" y="287.00" text-anchor="end" font-size="16" fill="#a5bfce">2×</text>
-    <line x1="88" y1="215.00" x2="958" y2="215.00" stroke="#304658" stroke-dasharray="5 5"/>
-    <text x="73" y="221.00" text-anchor="end" font-size="16" fill="#a5bfce">5×</text>
+    <line x1="88" y1="310.33" x2="958" y2="310.33" stroke="#adc4d2" stroke-dasharray="5 5"/>
+    <text x="73" y="316.33" text-anchor="end" font-size="16" fill="#a5bfce">1×</text>
+    <line x1="88" y1="266.33" x2="958" y2="266.33" stroke="#304658" stroke-dasharray="5 5"/>
+    <text x="73" y="272.33" text-anchor="end" font-size="16" fill="#a5bfce">4×</text>
+    <line x1="88" y1="207.67" x2="958" y2="207.67" stroke="#304658" stroke-dasharray="5 5"/>
+    <text x="73" y="213.67" text-anchor="end" font-size="16" fill="#a5bfce">8×</text>
     <line x1="88" y1="149.00" x2="958" y2="149.00" stroke="#304658" stroke-dasharray="5 5"/>
-    <text x="73" y="155.00" text-anchor="end" font-size="16" fill="#a5bfce">8×</text>
-    <rect x="90.76" y="317.63" width="15.70" height="7.37" rx="3" fill="#ffa976"><title>unique-shuffled · 0.34×</title></rect>
-    <rect x="111.98" y="316.93" width="15.70" height="8.07" rx="3" fill="#ffa976"><title>numeric · 0.37×</title></rect>
-    <rect x="133.20" y="313.11" width="15.70" height="11.89" rx="3" fill="#ffa976"><title>freq-shuffled · 0.54×</title></rect>
-    <rect x="154.42" y="299.41" width="15.70" height="25.59" rx="3" fill="#64e6c0"><title>scale-100 · 1.16×</title></rect>
-    <rect x="175.64" y="294.57" width="15.70" height="30.43" rx="3" fill="#64e6c0"><title>numeric-top · 1.38×</title></rect>
-    <rect x="196.86" y="294.29" width="15.70" height="30.71" rx="3" fill="#64e6c0"><title>external-only · 1.40×</title></rect>
-    <rect x="218.08" y="292.41" width="15.70" height="32.59" rx="3" fill="#64e6c0"><title>scale-10000 · 1.48×</title></rect>
-    <rect x="239.30" y="290.54" width="15.70" height="34.46" rx="3" fill="#64e6c0"><title>line-524288B · 1.57×</title></rect>
-    <rect x="260.51" y="283.98" width="15.70" height="41.02" rx="3" fill="#64e6c0"><title>project · 1.86×</title></rect>
-    <rect x="281.73" y="278.72" width="15.70" height="46.28" rx="3" fill="#64e6c0"><title>match-1pct · 2.10×</title></rect>
-    <rect x="302.95" y="275.29" width="15.70" height="49.71" rx="3" fill="#64e6c0"><title>scale-100000 · 2.26×</title></rect>
-    <rect x="324.17" y="272.05" width="15.70" height="52.95" rx="3" fill="#64e6c0"><title>line-262144B · 2.41×</title></rect>
-    <rect x="345.39" y="266.70" width="15.70" height="58.30" rx="3" fill="#64e6c0"><title>regex · 2.65×</title></rect>
-    <rect x="366.61" y="264.83" width="15.70" height="60.17" rx="3" fill="#64e6c0"><title>wc · 2.73×</title></rect>
-    <rect x="387.83" y="263.55" width="15.70" height="61.45" rx="3" fill="#64e6c0"><title>external-last · 2.79×</title></rect>
-    <rect x="409.05" y="263.30" width="15.70" height="61.70" rx="3" fill="#64e6c0"><title>match-20pct · 2.80×</title></rect>
-    <rect x="430.27" y="258.11" width="15.70" height="66.89" rx="3" fill="#64e6c0"><title>json-two-jq · 3.04×</title></rect>
-    <rect x="451.49" y="256.60" width="15.70" height="68.40" rx="3" fill="#64e6c0"><title>grep · 3.11×</title></rect>
-    <rect x="472.71" y="254.85" width="15.70" height="70.15" rx="3" fill="#64e6c0"><title>json-projection · 3.19×</title></rect>
-    <rect x="493.93" y="252.23" width="15.70" height="72.77" rx="3" fill="#64e6c0"><title>repeat · 3.31×</title></rect>
-    <rect x="515.15" y="251.78" width="15.70" height="73.22" rx="3" fill="#f1ff93"><title>json-interpreter · 3.33×</title></rect>
-    <rect x="536.37" y="251.60" width="15.70" height="73.40" rx="3" fill="#64e6c0"><title>external-first · 3.34×</title></rect>
-    <rect x="557.59" y="249.67" width="15.70" height="75.33" rx="3" fill="#64e6c0"><title>json-selector · 3.42×</title></rect>
-    <rect x="578.81" y="249.62" width="15.70" height="75.38" rx="3" fill="#64e6c0"><title>line-4096B · 3.43×</title></rect>
-    <rect x="600.03" y="247.02" width="15.70" height="77.98" rx="3" fill="#64e6c0"><title>external-middle · 3.54×</title></rect>
-    <rect x="621.25" y="241.81" width="15.70" height="83.19" rx="3" fill="#64e6c0"><title>keys-500000 · 3.78×</title></rect>
-    <rect x="642.47" y="240.69" width="15.70" height="84.31" rx="3" fill="#64e6c0"><title>json-not-equal · 3.83×</title></rect>
-    <rect x="663.69" y="240.41" width="15.70" height="84.59" rx="3" fill="#64e6c0"><title>keys-65536 · 3.84×</title></rect>
-    <rect x="684.90" y="234.58" width="15.70" height="90.42" rx="3" fill="#64e6c0"><title>keys-256 · 4.11×</title></rect>
-    <rect x="706.12" y="234.09" width="15.70" height="90.91" rx="3" fill="#64e6c0"><title>keys-1 · 4.13×</title></rect>
-    <rect x="727.34" y="230.86" width="15.70" height="94.14" rx="3" fill="#64e6c0"><title>json-array · 4.28×</title></rect>
-    <rect x="748.56" y="221.93" width="15.70" height="103.07" rx="3" fill="#64e6c0"><title>alternation · 4.68×</title></rect>
-    <rect x="769.78" y="220.78" width="15.70" height="104.22" rx="3" fill="#64e6c0"><title>match-90pct · 4.74×</title></rect>
-    <rect x="791.00" y="208.59" width="15.70" height="116.41" rx="3" fill="#64e6c0"><title>match-100pct · 5.29×</title></rect>
-    <rect x="812.22" y="204.03" width="15.70" height="120.97" rx="3" fill="#64e6c0"><title>json-object · 5.50×</title></rect>
-    <rect x="833.44" y="203.50" width="15.70" height="121.50" rx="3" fill="#64e6c0"><title>scale-1000000 · 5.52×</title></rect>
-    <rect x="854.66" y="182.32" width="15.70" height="142.68" rx="3" fill="#64e6c0"><title>filters · 6.49×</title></rect>
-    <rect x="875.88" y="177.58" width="15.70" height="147.42" rx="3" fill="#64e6c0"><title>top10 · 6.70×</title></rect>
-    <rect x="897.10" y="169.03" width="15.70" height="155.97" rx="3" fill="#64e6c0"><title>frequency · 7.09×</title></rect>
-    <rect x="918.32" y="160.67" width="15.70" height="164.33" rx="3" fill="#64e6c0"><title>scale-3000000 · 7.47×</title></rect>
-    <rect x="939.54" y="154.52" width="15.70" height="170.48" rx="3" fill="#64e6c0"><title>line-64B · 7.75×</title></rect>
+    <text x="73" y="155.00" text-anchor="end" font-size="16" fill="#a5bfce">12×</text>
+    <rect x="90.76" y="312.47" width="15.70" height="12.53" rx="3" fill="#ffa976"><title>scale-100 · 0.85×</title></rect>
+    <rect x="111.98" y="304.78" width="15.70" height="20.22" rx="3" fill="#64e6c0"><title>numeric-top · 1.38×</title></rect>
+    <rect x="133.20" y="304.28" width="15.70" height="20.72" rx="3" fill="#64e6c0"><title>external-only · 1.41×</title></rect>
+    <rect x="154.42" y="304.21" width="15.70" height="20.79" rx="3" fill="#64e6c0"><title>scale-10000 · 1.42×</title></rect>
+    <rect x="175.64" y="297.97" width="15.70" height="27.03" rx="3" fill="#64e6c0"><title>line-524288B · 1.84×</title></rect>
+    <rect x="196.86" y="297.92" width="15.70" height="27.08" rx="3" fill="#64e6c0"><title>project · 1.85×</title></rect>
+    <rect x="218.08" y="296.57" width="15.70" height="28.43" rx="3" fill="#64e6c0"><title>numeric · 1.94×</title></rect>
+    <rect x="239.30" y="295.41" width="15.70" height="29.59" rx="3" fill="#64e6c0"><title>scale-100000 · 2.02×</title></rect>
+    <rect x="260.51" y="294.23" width="15.70" height="30.77" rx="3" fill="#64e6c0"><title>match-1pct · 2.10×</title></rect>
+    <rect x="281.73" y="288.38" width="15.70" height="36.62" rx="3" fill="#64e6c0"><title>regex · 2.50×</title></rect>
+    <rect x="302.95" y="286.52" width="15.70" height="38.48" rx="3" fill="#64e6c0"><title>unique-shuffled · 2.62×</title></rect>
+    <rect x="324.17" y="285.56" width="15.70" height="39.44" rx="3" fill="#64e6c0"><title>grep · 2.69×</title></rect>
+    <rect x="345.39" y="284.17" width="15.70" height="40.83" rx="3" fill="#64e6c0"><title>external-last · 2.78×</title></rect>
+    <rect x="366.61" y="282.98" width="15.70" height="42.02" rx="3" fill="#64e6c0"><title>wc · 2.87×</title></rect>
+    <rect x="387.83" y="282.94" width="15.70" height="42.06" rx="3" fill="#64e6c0"><title>match-20pct · 2.87×</title></rect>
+    <rect x="409.05" y="281.16" width="15.70" height="43.84" rx="3" fill="#64e6c0"><title>json-two-jq · 2.99×</title></rect>
+    <rect x="430.27" y="280.00" width="15.70" height="45.00" rx="3" fill="#64e6c0"><title>line-262144B · 3.07×</title></rect>
+    <rect x="451.49" y="279.13" width="15.70" height="45.87" rx="3" fill="#64e6c0"><title>freq-shuffled · 3.13×</title></rect>
+    <rect x="472.71" y="278.39" width="15.70" height="46.61" rx="3" fill="#64e6c0"><title>repeat · 3.18×</title></rect>
+    <rect x="493.93" y="277.83" width="15.70" height="47.17" rx="3" fill="#64e6c0"><title>json-projection · 3.22×</title></rect>
+    <rect x="515.15" y="275.27" width="15.70" height="49.73" rx="3" fill="#f1ff93"><title>json-selector · 3.39×</title></rect>
+    <rect x="536.37" y="275.10" width="15.70" height="49.90" rx="3" fill="#64e6c0"><title>json-interpreter · 3.40×</title></rect>
+    <rect x="557.59" y="274.44" width="15.70" height="50.56" rx="3" fill="#64e6c0"><title>line-4096B · 3.45×</title></rect>
+    <rect x="578.81" y="272.18" width="15.70" height="52.82" rx="3" fill="#64e6c0"><title>external-middle · 3.60×</title></rect>
+    <rect x="600.03" y="270.20" width="15.70" height="54.80" rx="3" fill="#64e6c0"><title>alternation · 3.74×</title></rect>
+    <rect x="621.25" y="270.05" width="15.70" height="54.95" rx="3" fill="#64e6c0"><title>match-100pct · 3.75×</title></rect>
+    <rect x="642.47" y="269.76" width="15.70" height="55.24" rx="3" fill="#64e6c0"><title>keys-500000 · 3.77×</title></rect>
+    <rect x="663.69" y="268.81" width="15.70" height="56.19" rx="3" fill="#64e6c0"><title>json-not-equal · 3.83×</title></rect>
+    <rect x="684.90" y="267.55" width="15.70" height="57.45" rx="3" fill="#64e6c0"><title>match-90pct · 3.92×</title></rect>
+    <rect x="706.12" y="267.22" width="15.70" height="57.78" rx="3" fill="#64e6c0"><title>external-first · 3.94×</title></rect>
+    <rect x="727.34" y="266.30" width="15.70" height="58.70" rx="3" fill="#64e6c0"><title>keys-65536 · 4.00×</title></rect>
+    <rect x="748.56" y="262.57" width="15.70" height="62.43" rx="3" fill="#64e6c0"><title>json-array · 4.26×</title></rect>
+    <rect x="769.78" y="259.77" width="15.70" height="65.23" rx="3" fill="#64e6c0"><title>keys-256 · 4.45×</title></rect>
+    <rect x="791.00" y="254.83" width="15.70" height="70.17" rx="3" fill="#64e6c0"><title>keys-1 · 4.78×</title></rect>
+    <rect x="812.22" y="245.37" width="15.70" height="79.63" rx="3" fill="#64e6c0"><title>json-object · 5.43×</title></rect>
+    <rect x="833.44" y="238.85" width="15.70" height="86.15" rx="3" fill="#64e6c0"><title>frequency · 5.87×</title></rect>
+    <rect x="854.66" y="237.55" width="15.70" height="87.45" rx="3" fill="#64e6c0"><title>scale-1000000 · 5.96×</title></rect>
+    <rect x="875.88" y="229.35" width="15.70" height="95.65" rx="3" fill="#64e6c0"><title>top10 · 6.52×</title></rect>
+    <rect x="897.10" y="217.32" width="15.70" height="107.68" rx="3" fill="#64e6c0"><title>filters · 7.34×</title></rect>
+    <rect x="918.32" y="212.92" width="15.70" height="112.08" rx="3" fill="#64e6c0"><title>line-64B · 7.64×</title></rect>
+    <rect x="939.54" y="172.71" width="15.70" height="152.29" rx="3" fill="#64e6c0"><title>scale-3000000 · 10.38×</title></rect>
     <path d="M88 325H958" stroke="#496070"/>
     <text x="88" y="362" font-size="17" fill="#a5bfce">Each bar is one workload, sorted by speedup</text>
     <text x="958" y="362" text-anchor="end" font-size="17" fill="#a5bfce">1× = Bash</text>

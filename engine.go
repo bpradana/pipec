@@ -222,6 +222,7 @@ func supervise(stages []plan, input, output *os.File) int {
 }
 
 type accumulator struct {
+	packed  []uint64
 	workers int
 	runs    *frequencyRuns
 	plan

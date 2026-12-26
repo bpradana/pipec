@@ -36,8 +36,11 @@ func boundary(f *os.File, pos, end int64) (int64, error) {
 func (a *accumulator) readFile(f *os.File) error {
 	serial := func() error { return a.readText(a.reader(f)) }
 
+	packable := len(a.Ops) == 0 && (a.Sink == "numeric" || a.Sink == "freq" || a.Sink == "unique")
 	ordered := a.Sink == "head" && a.N >= 65536 && !a.byteMode
-	if a.limit != 0 || !ordered && (a.Sink != "count" && a.Sink != "freq" && a.Sink != "unique" && a.Sink != "top") {
+
+	reducible := a.Sink == "count" || a.Sink == "freq" || a.Sink == "unique" || a.Sink == "top"
+	if a.limit != 0 || !packable && !ordered && !reducible {
 		return serial()
 	}
 
@@ -52,6 +55,24 @@ func (a *accumulator) readFile(f *os.File) error {
 	}
 
 	size := stat.Size() - start
+
+	if packable && size >= 256<<10 && size <= maxPackedRows*21 {
+		keys, err := readPacked(f, start, size, a.Sink == "numeric")
+		if err != nil {
+			return err
+		}
+
+		if keys != nil {
+			a.packed = keys
+			_, err = f.Seek(stat.Size(), io.SeekStart)
+
+			return err
+		}
+	}
+
+	if !ordered && !reducible {
+		return serial()
+	}
 
 	workers := min(runtime.GOMAXPROCS(0), 8, int(size/chunkBytes))
 	if workers < 2 {

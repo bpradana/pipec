@@ -58,6 +58,20 @@ The `json-selector` and `json-interpreter` queries differ only by grouping paren
 
 The `keys-500000` input contains ascending unique keys and `keys-65536` cycles through ascending keys. The shuffled cases use a seeded permutation of distinct integers. They also differ in size and pipeline shape. Compare `numeric` with `numeric-top` to see the effect of requesting only ten rows on the same input.
 
+### Profiling the shuffled cases
+
+`unique-shuffled` and `freq-shuffled` sort decimal strings in byte order, so `10` precedes `2`. The `numeric` workload orders values numerically. All three use [radix sorting](../docs/reference.md#parallelism-and-memory) on regular files. Each pass distributes keys by one byte, skipping bytes shared by every key. The timings depend on the key lengths and number format.
+
+To measure Go allocations and collect a CPU profile without CLI startup, run
+
+```sh
+mkdir -p bin
+GOMAXPROCS=6 go test -run '^$' -bench '^BenchmarkShuffledSort$' -benchmem -cpuprofile bin/sort.cpu -o bin/sort.test
+go tool pprof -top bin/sort.test bin/sort.cpu
+```
+
+The Go benchmark uses the same row counts and commands as the matrix with a deterministic Go permutation. Bytes per operation measure cumulative Go allocations. Peak resident memory is a separate metric.
+
 ## Additional comparisons
 
 The [six-case suite](run.py) compares saved binaries with Bash. Run `mise run bench` to write `bin/results.json`.
