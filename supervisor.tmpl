@@ -1,0 +1,70 @@
+// Each native group shares one loop in a worker. Closing the parent's copies
+// immediately after Start lets downstream EOF and upstream SIGPIPE propagate.
+func supervise(stages [][]string) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	commands := make([]*exec.Cmd, len(stages))
+	for i, args := range stages {
+		if args == nil {
+			args = []string{self, fmt.Sprintf("--stage-%d", i)}
+		}
+		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+		if cmd.Err != nil {
+			fmt.Fprintf(os.Stderr, "stage %d: %v\n", i+1, cmd.Err)
+			return 127
+		}
+		cmd.Stderr = os.Stderr
+		commands[i] = cmd
+	}
+	input := os.Stdin
+	for i, cmd := range commands {
+		var next *os.File
+		output := os.Stdout
+		if i+1 < len(commands) {
+			next, output, err = os.Pipe()
+		}
+		if err == nil {
+			cmd.Stdin, cmd.Stdout = input, output
+			err = cmd.Start()
+		}
+		if input != os.Stdin {
+			_ = input.Close()
+		}
+		if output != nil && output != os.Stdout {
+			_ = output.Close()
+		}
+		if err != nil {
+			if next != nil {
+				_ = next.Close()
+			}
+			stop()
+			for _, started := range commands[:i] {
+				_ = started.Wait()
+			}
+			fmt.Fprintf(os.Stderr, "stage %d: %v\n", i+1, err)
+			return 126
+		}
+		input = next
+	}
+	status := 0
+	for _, cmd := range commands {
+		if err := cmd.Wait(); err != nil {
+			var exit *exec.ExitError
+			status = 1
+			if errors.As(err, &exit) {
+				status = exit.ExitCode()
+				if status < 0 {
+					status = 128 + int(exit.Sys().(syscall.WaitStatus).Signal())
+				}
+			} else {
+				fmt.Fprintln(os.Stderr, err)
+			}
+		}
+	}
+	return status
+}

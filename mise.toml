@@ -1,0 +1,28 @@
+[tools]
+go = "1.25.5"
+golangci-lint = "2.7.2"
+
+[tasks.build]
+run = "go build -o bin/pipec ."
+
+[tasks.test]
+run = "go test -count=1 ./..."
+
+[tasks.lint]
+run = "golangci-lint run"
+
+[tasks.fmt]
+run = "go fmt ./..."
+
+[tasks.bench]
+depends = ["build"]
+run = "python3 bench/run.py"
+
+[tasks.check]
+depends = ["test", "lint", "build", "vet"]
+
+[tasks.vet]
+run = "go vet ./..."
+
+[tasks.race]
+run = "go test -race -count=1 ./..."
