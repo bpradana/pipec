@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 390" role="img" aria-labelledby="title desc">
+  <title id="title">pipec CLI speedup over Bash</title>
+  <desc id="desc">33 of 33 workloads faster. Sorted ratios from 1.52 to 11.85 times Bash speed.</desc>
+  <rect width="1000" height="390" rx="20" fill="#0c1924"/>
+  <g font-family="DejaVu Sans, sans-serif" fill="#ecf6ff">
+    <text x="42" y="76" font-size="54" font-weight="bold" letter-spacing="-2">33/33</text>
+    <text x="44" y="109" fill="#a5bfce" font-size="20">Workloads faster</text>
+    <text x="360" y="76" font-size="54" font-weight="bold" letter-spacing="-2">3.26×</text>
+    <text x="362" y="109" fill="#a5bfce" font-size="20">Median speedup</text>
+    <text x="680" y="76" font-size="54" font-weight="bold" letter-spacing="-2">11.85×</text>
+    <text x="682" y="109" fill="#a5bfce" font-size="20">Peak speedup</text>
+    <path d="M321 38v76" stroke="#2c4354" stroke-width="2"/>
+    <path d="M641 38v76" stroke="#2c4354" stroke-width="2"/>
+    <line x1="88" y1="310.33" x2="958" y2="310.33" stroke="#adc4d2" stroke-dasharray="5 5"/>
+    <text x="73" y="316.33" text-anchor="end" font-size="16" fill="#a5bfce">1×</text>
+    <line x1="88" y1="266.33" x2="958" y2="266.33" stroke="#304658" stroke-dasharray="5 5"/>
+    <text x="73" y="272.33" text-anchor="end" font-size="16" fill="#a5bfce">4×</text>
+    <line x1="88" y1="207.67" x2="958" y2="207.67" stroke="#304658" stroke-dasharray="5 5"/>
+    <text x="73" y="213.67" text-anchor="end" font-size="16" fill="#a5bfce">8×</text>
+    <line x1="88" y1="149.00" x2="958" y2="149.00" stroke="#304658" stroke-dasharray="5 5"/>
+    <text x="73" y="155.00" text-anchor="end" font-size="16" fill="#a5bfce">12×</text>
+    <rect x="91.43" y="302.74" width="19.51" height="22.26" rx="3" fill="#64e6c0"/>
+    <rect x="117.79" y="300.90" width="19.51" height="24.10" rx="3" fill="#64e6c0"/>
+    <rect x="144.15" y="300.45" width="19.51" height="24.55" rx="3" fill="#64e6c0"/>
+    <rect x="170.52" y="298.54" width="19.51" height="26.46" rx="3" fill="#64e6c0"/>
+    <rect x="196.88" y="296.26" width="19.51" height="28.74" rx="3" fill="#64e6c0"/>
+    <rect x="223.25" y="295.96" width="19.51" height="29.04" rx="3" fill="#64e6c0"/>
+    <rect x="249.61" y="293.99" width="19.51" height="31.01" rx="3" fill="#64e6c0"/>
+    <rect x="275.97" y="291.53" width="19.51" height="33.47" rx="3" fill="#64e6c0"/>
+    <rect x="302.34" y="291.19" width="19.51" height="33.81" rx="3" fill="#64e6c0"/>
+    <rect x="328.70" y="289.99" width="19.51" height="35.01" rx="3" fill="#64e6c0"/>
+    <rect x="355.06" y="288.73" width="19.51" height="36.27" rx="3" fill="#64e6c0"/>
+    <rect x="381.43" y="288.48" width="19.51" height="36.52" rx="3" fill="#64e6c0"/>
+    <rect x="407.79" y="288.46" width="19.51" height="36.54" rx="3" fill="#64e6c0"/>
+    <rect x="434.15" y="287.72" width="19.51" height="37.28" rx="3" fill="#64e6c0"/>
+    <rect x="460.52" y="285.11" width="19.51" height="39.89" rx="3" fill="#64e6c0"/>
+    <rect x="486.88" y="281.96" width="19.51" height="43.04" rx="3" fill="#64e6c0"/>
+    <rect x="513.25" y="277.12" width="19.51" height="47.88" rx="3" fill="#f1ff93"/>
+    <rect x="539.61" y="273.80" width="19.51" height="51.20" rx="3" fill="#64e6c0"/>
+    <rect x="565.97" y="273.24" width="19.51" height="51.76" rx="3" fill="#64e6c0"/>
+    <rect x="592.34" y="263.76" width="19.51" height="61.24" rx="3" fill="#64e6c0"/>
+    <rect x="618.70" y="259.63" width="19.51" height="65.37" rx="3" fill="#64e6c0"/>
+    <rect x="645.06" y="250.97" width="19.51" height="74.03" rx="3" fill="#64e6c0"/>
+    <rect x="671.43" y="250.67" width="19.51" height="74.33" rx="3" fill="#64e6c0"/>
+    <rect x="697.79" y="247.88" width="19.51" height="77.12" rx="3" fill="#64e6c0"/>
+    <rect x="724.15" y="241.25" width="19.51" height="83.75" rx="3" fill="#64e6c0"/>
+    <rect x="750.52" y="239.70" width="19.51" height="85.30" rx="3" fill="#64e6c0"/>
+    <rect x="776.88" y="233.70" width="19.51" height="91.30" rx="3" fill="#64e6c0"/>
+    <rect x="803.25" y="229.21" width="19.51" height="95.79" rx="3" fill="#64e6c0"/>
+    <rect x="829.61" y="216.93" width="19.51" height="108.07" rx="3" fill="#64e6c0"/>
+    <rect x="855.97" y="213.15" width="19.51" height="111.85" rx="3" fill="#64e6c0"/>
+    <rect x="882.34" y="188.47" width="19.51" height="136.53" rx="3" fill="#64e6c0"/>
+    <rect x="908.70" y="184.23" width="19.51" height="140.77" rx="3" fill="#64e6c0"/>
+    <rect x="935.06" y="151.18" width="19.51" height="173.82" rx="3" fill="#64e6c0"/>
+    <path d="M88 325H958" stroke="#496070"/>
+    <text x="88" y="362" font-size="17" fill="#a5bfce">Each bar is one workload, sorted by speedup</text>
+    <text x="958" y="362" text-anchor="end" font-size="17" fill="#a5bfce">1× = Bash</text>
+  </g>
+</svg>

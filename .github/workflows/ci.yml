@@ -14,3 +14,4 @@ jobs:
       - run: ROWS=20000 RUNS=1 mise run bench
       - run: SMOKE=1 RUNS=1 mise run bench-full
       - run: python3 bench/report.py bench/matrix.json | diff -u bench/matrix.md -
+      - run: python3 -B bench/chart.py bench/matrix.json | diff -u bench/speedup.svg -

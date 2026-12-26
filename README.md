@@ -1,123 +1,107 @@
 # pipec
 
-Run a quoted Unix pipeline directly in one process. For example, find the ten most frequent users in the third space-delimited field of a log.
+**Run familiar Unix pipelines in one process.** pipec fuses filters and field extraction, splits large files across cores, and combines the results. Quote the pipeline and feed it stdin.
 
 ```sh
 pipec "cut -d' ' -f3 | sort | uniq -c | sort -rn | head -n 10" < access.log
 ```
 
-pipec counts keys in a hash table, then selects the ten winners with a bounded heap. Only the winners are sorted. Equal counts use descending byte order, matching GNU `sort -rn` in the C locale.
+**One million log lines. Top 10 users. 52 ms.** The same pipeline took 400 ms in Bash with GNU tools. pipec builds a frequency table in each worker, merges the counts, and keeps just ten candidates for the final sort.
 
-```sh
-printf 'alice\nbob\nalice\ncarol\n' | pipec 'sort | uniq -c | sort -rn | head -n 10'
-#       2 alice
-#       1 carol
-#       1 bob
-```
+[![pipec vs Bash on 33 workloads. All 33 faster, 3.26× median speedup, 11.85× peak.](bench/speedup.svg)](bench/matrix.md)
 
-On the [one-million-row benchmark](bench/matrix.md), this pipeline took **37.6 ms** with six Go workers and **347.7 ms** with Bash and GNU tools. The dataset has 4,096 users. For 500,000 unique keys, the full frequency listing took 968 ms with pipec versus 206 ms with Unix. Measure your own key distribution before switching.
+[Install](#install) · [Examples](#examples) · [Benchmarks](#benchmarks) · [Command reference](docs/reference.md) · [Development](docs/development.md)
 
 ## Install
 
-Use Go 1.25.5 or later to install on Linux.
-
 ```sh
 go install github.com/bpradana/pipec@latest
-bin=$(go env GOBIN)
-export PATH="${bin:-$(go env GOPATH)/bin}:$PATH"
-pipec version
 ```
 
-Once installed, the CLI runs native pipelines without Go, a shell, or a pipec executable cache. If you upgraded from a version with caching, the CLI ignores existing cache entries. Only the optional `build` command invokes Go.
+Install on Linux with Go 1.25.5 or later. Put your Go bin directory on `PATH`. The installed CLI runs native pipelines immediately. Only the optional `build` command needs Go.
 
-## Examples
-
-Quote the entire pipeline. Use the calling shell for input and output redirection.
+Try it with a few lines of sample data.
 
 ```sh
-pipec 'grep -ic "^error"' < service.log
-pipec 'cut -f1,3 | sort -u' < users.tsv
-pipec "jq -r 'select(.level == \"ERROR\") | .user' | sort | uniq -c" < events.jsonl
-pipec explain 'sort | uniq -c | sort -rn | head -n 10'
+printf 'alice\nbob\nalice\ncarol\n' | pipec 'sort | uniq -c | sort -rn | head -n 2'
 ```
 
 ```text
- 1  native    hash counts + top 10 (bounded heap)
+      2 alice
+      1 carol
+```
+
+## Examples
+
+**Count matching log entries** in one pass.
+
+```sh
+pipec 'grep -F ERROR | grep -vF debug | wc -l' < service.log
+```
+
+**Extract fields** from tab-separated records and remove duplicates.
+
+```sh
+pipec 'cut -f1,3 | sort -u' < users.tsv
+```
+
+**Find the busiest failing services** in a stream of JSON events.
+
+```sh
+pipec "jq -r 'select(.level == \"ERROR\") | .service' | sort | uniq -c | sort -rn | head" < events.jsonl
+```
+
+**Inspect the execution plan** before a large job.
+
+```sh
+pipec explain "cut -d' ' -f3 | sort | uniq -c | sort -rn | head -n 10"
+```
+
+```text
+ 1  native    cut [3] -> hash counts + top 10 (bounded heap)
 0 internal pipe(s)
 ```
 
-### External tools
-
-Use `--external` to allow installed executables such as curl and wget. Use `explain` to inspect which executables will run.
+**Keep tools like curl** by enabling external programs for trusted commands.
 
 ```sh
-pipeline="curl -fsS --max-time 30 https://api.github.com/repos/golang/go | jq -r '.full_name'"
-pipec explain --external "$pipeline"
-pipec --external "$pipeline"
+pipec --external "curl -fsS --max-time 30 https://api.github.com/repos/golang/go | jq -r '.full_name'"
 ```
 
-External commands inherit your environment, working directory and stderr. Only run trusted pipelines. Arguments are passed directly to the program. A program can still interpret its own arguments as code. Use a trusted PATH and keep credentials out of pipeline literals.
-
-### CLI
-
-| Command | Behavior |
-| --- | --- |
-| `pipec PIPELINE` | Parse, fuse and execute immediately |
-| `pipec run PIPELINE` | Explicit alias for direct execution |
-| `pipec explain PIPELINE` | List groups and internal pipes without executing |
-| `pipec build -o FILE PIPELINE` | Generate and compile a standalone executable with the plan embedded |
-| `pipec emit PIPELINE` | Inspect the Go source used by build |
-| `pipec version` | Show the CLI and Go versions |
-
-Pass `--external` before the quoted pipeline, after any explicit subcommand. For deployment, build once with Go on PATH. The saved binary runs the same engine as the CLI and requires any external tools named in the plan.
+**Ship a job as a binary** with its pipeline embedded.
 
 ```sh
-pipec build -o users "jq -r '.user' | sort | uniq -c"
-./users < events.jsonl
+pipec build -o count-errors 'grep -F ERROR | wc -l'
+./count-errors < service.log
 ```
 
-## Supported commands
+## Benchmarks
 
-| Native syntax | Behavior |
-| --- | --- |
-| `grep PATTERN`, `grep -F TEXT` | Common basic regex syntax or literal matching. Combine `-v`, `-i`, `-c` and `-F` |
-| `cut -d' ' -f2`, `cut -f1,3` | One-byte delimiter, tab by default. Fields are one-based, deduplicated and emitted in input order |
-| `wc -l` | Count newline bytes |
-| `head`, `head -n N`, `head -N` | First N records, default 10 |
-| `sort -u` | Distinct lines in byte order |
-| `sort -rn`, `sort -nr` | Descending numeric prefix, then descending bytes |
-| `sort \| uniq -c` | Count distinct lines and order by key |
-| `sort \| uniq -c \| sort -rn \| head -n N` | Count, then select the highest N frequencies |
-| `jq -r 'QUERY'`, `jq -c 'QUERY'` | Raw string or compact JSON output. Simple selectors have fast paths, other queries use [gojq](https://github.com/itchyny/gojq) |
+The direct CLI finished faster than Bash in **33 of 33 cases** on one Linux x86-64 host. Speedups ranged from **1.52× to 11.85×**. The median across the 33 ratios was **3.26×**.
 
-Use LF-delimited text without NULs. Compare native operators with GNU tools under `LC_ALL=C`. Go regular expressions use Unicode matching and case folding. Backreferences, some BRE escapes and locale rules differ. Use `--external` and a path such as `/usr/bin/grep` or `/usr/bin/jq` for exact system behavior. The parser accepts up to 256 literal commands. Shell expansions, assignments, redirects, functions and job control are outside its grammar.
+| Workload | Input | Bash | pipec | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Filter and extract fields | 3M lines | 856.66 ms | 72.28 ms | **11.85×** |
+| Top 10 users | 1M lines | 399.52 ms | 52.39 ms | **7.63×** |
+| Three filters and a count | 1M lines | 151.79 ms | 26.58 ms | **5.71×** |
+| Count unique keys in ascending input | 500K keys | 173.31 ms | 53.09 ms | **3.26×** |
+| Project two JSON fields into an array | 100K objects | 186.23 ms | 63.46 ms | **2.93×** |
+| Case-insensitive regex count | 1M lines | 83.70 ms | 36.67 ms | **2.28×** |
+| Filter and extract fields | 100 lines | 8.29 ms | 5.46 ms | **1.52×** |
 
-### Errors and JSON recovery
+Each time is the median of seven runs including process startup, with warm filesystem caches and `GOMAXPROCS=6`. The harness verifies output length and SHA-256 against Bash before timing. The single-core CLI won 31 of 33 cases. Input order, regex shape, memory pressure and available cores matter. Use the suite to measure your own machine.
 
-- Native stages flush buffered output before returning an error. Treat the output as potentially partial and check the exit status before publishing it.
-- A final grep returns 1 on zero matches, including when `-c` prints zero. Upstream native filters can produce empty streams successfully. Multi-group pipelines report the rightmost failing group. Failed executable lookup returns 127 and startup failure returns 126.
-- For recovery, use one JSON value per line. After a syntax error pipec reports the error, resumes at the next physical line, and returns a failure status at the end. A query evaluation error skips the rest of that value. System jq 1.7 can stop at the first syntax error. Valid multiline input is accepted, but recovery inside malformed multiline values is best effort.
-- Use UTF-8 and unique JSON keys. Identity and simple field projections retain decimal spelling such as `1.0`. General jq expressions can differ in numeric precision, key order, available built-ins and formatting. Raw mode prints non-string results as compact JSON.
-
-### Parallelism and memory
-
-Regular files of at least 16 MiB can use multiple workers for line counts, filtered counts, frequency tables and top-N queries. Workers read disjoint newline-aligned sections and merge local counts. The worker count is capped at eight, GOMAXPROCS, and one per 8 MiB. Use `GOMAXPROCS=1` for a serial comparison. Pipes, JSON decoding, ordered streaming and key-limited counting stay serial within a group. Adjacent groups stream through pipes. Native groups run as goroutines and external tools run as child processes.
-
-Frequency queries retain distinct keys, including per-worker tables. The heap only bounds final selection. Numeric sorting buffers all rows. Long lines and individual JSON values must fit in memory. Set `PIPEC_MAX_KEYS=100000` to limit distinct keys in each aggregation group and disable parallel aggregation. The default is unlimited. Use appropriate memory and time limits.
-
-## Development
-
-Install mise, Bash, GNU coreutils, GNU grep, jq, curl, wget and Python 3.11 or later. Race tests need a C compiler. Review mise.toml before trusting the checkout.
+[All 33 results](bench/matrix.md) · [Methodology](bench/README.md) · [Raw samples](bench/matrix.json)
 
 ```sh
-git clone https://github.com/bpradana/pipec.git
-cd pipec
-mise trust
-mise install
-mise run check
-mise run race
-mise run fuzz
-mise run bench-full
+# From a checkout with the development tools installed
+GOMAXPROCS=6 mise run bench-full
 ```
 
-`mise run fmt` applies gofmt, goimports and lint fixes including wsl_v5. The fuzz target compares stdout and exit status against real tools using fixed command fragments and generated inputs. See [results](bench/matrix.md), [methodology](bench/README.md) and [raw samples](bench/matrix.json).
+## Where pipec fits
+
+Use pipec for batch processing logs, TSV files and JSON streams. Prefer file redirection for large files so workers can read independent sections. Streaming stdin works too.
+
+The [command reference](docs/reference.md) lists supported forms of `cat`, `tr`, `grep`, `cut`, `wc`, `sort`, `uniq`, `head` and `jq`. Keep shell expansions and redirections in the calling shell. For exact system behavior, use an explicit executable path with `--external`.
+
+Frequency tables and numeric sorts use memory. Set `PIPEC_MAX_KEYS` to cap distinct keys. Malformed JSON records can produce partial output and a failing exit code. See [error handling](docs/reference.md#errors-and-json-recovery) and [memory use](docs/reference.md#parallelism-and-memory).

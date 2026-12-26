@@ -35,7 +35,9 @@ func boundary(f *os.File, pos, end int64) (int64, error) {
 // jobs serial so the requested cap applies across the entire input.
 func (a *accumulator) readFile(f *os.File) error {
 	serial := func() error { return a.readText(bufio.NewReaderSize(f, 256<<10)) }
-	if a.limit != 0 || (a.Sink != "count" && a.Sink != "freq" && a.Sink != "top") {
+
+	ordered := a.Sink == "head" && a.N >= 65536 && !a.byteMode
+	if a.limit != 0 || !ordered && (a.Sink != "count" && a.Sink != "freq" && a.Sink != "top") {
 		return serial()
 	}
 
@@ -54,6 +56,10 @@ func (a *accumulator) readFile(f *os.File) error {
 	workers := min(runtime.GOMAXPROCS(0), 8, int(size/chunkBytes))
 	if workers < 2 {
 		return serial()
+	}
+
+	if ordered {
+		return a.readOrdered(f, start, stat.Size(), workers)
 	}
 
 	bounds := []int64{start}
@@ -84,6 +90,12 @@ func (a *accumulator) readFile(f *os.File) error {
 		group.Go(func() {
 			part := &parts[i]
 			part.plan = a.plan
+
+			part.byteMode = a.byteMode
+			if a.runs != nil {
+				part.runs = new(frequencyRuns)
+			}
+
 			part.patterns = a.patterns
 
 			part.buffers = make([][]byte, len(a.Ops))
@@ -93,10 +105,26 @@ func (a *accumulator) readFile(f *os.File) error {
 
 			reader := io.NewSectionReader(f, bounds[i], bounds[i+1]-bounds[i])
 			errs[i] = part.readText(bufio.NewReaderSize(reader, 256<<10))
+			part.finishRuns()
 		})
 	}
 
 	group.Wait()
+
+	if a.runs != nil {
+		allHashed := true
+
+		for i := range parts {
+			if parts[i].runs != nil {
+				allHashed = false
+				break
+			}
+		}
+
+		if allHashed {
+			a.runs = nil
+		}
+	}
 
 	for i, part := range parts {
 		if errs[i] != nil {
@@ -106,6 +134,10 @@ func (a *accumulator) readFile(f *os.File) error {
 		a.emitted = a.emitted || part.emitted
 
 		a.count += part.count
+		if part.runs != nil {
+			a.runs.runs = append(a.runs.runs, part.runs.runs...)
+		}
+
 		if len(part.keys) > len(a.keys) {
 			a.keys, part.keys = part.keys, a.keys
 		}
@@ -116,6 +148,81 @@ func (a *accumulator) readFile(f *os.File) error {
 	}
 
 	_, err = f.Seek(stat.Size(), io.SeekStart)
+
+	return err
+}
+
+// Filtered head queries must preserve order. Limit speculative work to one
+// window of chunks. Each worker emits at most the remaining record count.
+func (a *accumulator) readOrdered(f *os.File, start, end int64, workers int) error {
+	const window = 2 << 20
+
+	buffers := make([]bytes.Buffer, workers)
+
+	for start < end {
+		bounds := []int64{start}
+		for i := 0; i < workers && start < end; i++ {
+			var err error
+
+			start, err = boundary(f, min(start+window, end), end)
+			if err != nil {
+				return err
+			}
+
+			bounds = append(bounds, start)
+		}
+
+		n := len(bounds) - 1
+		counts := make([]int, n)
+		errs := make([]error, n)
+
+		var group sync.WaitGroup
+		for i := range n {
+			group.Go(func() {
+				buffers[i].Reset()
+				part := accumulator{plan: a.plan, patterns: a.patterns, buffers: make([][]byte, len(a.Ops)), out: bufio.NewWriter(&buffers[i])}
+				reader := io.NewSectionReader(f, bounds[i], bounds[i+1]-bounds[i])
+
+				err := part.readText(bufio.NewReaderSize(reader, 128<<10))
+				if err == nil || err == errDone {
+					err = part.out.Flush()
+				}
+
+				counts[i] = int(part.count)
+				errs[i] = err
+			})
+		}
+
+		group.Wait()
+
+		for i := range n {
+			if errs[i] != nil {
+				return errs[i]
+			}
+
+			block := buffers[i].Bytes()
+			if counts[i] > a.N {
+				rest := block
+				for range a.N {
+					rest = rest[bytes.IndexByte(rest, '\n')+1:]
+				}
+
+				block = block[:len(block)-len(rest)]
+			}
+
+			if _, err := a.out.Write(block); err != nil {
+				return err
+			}
+
+			a.N -= counts[i]
+			if a.N <= 0 {
+				_, err := f.Seek(bounds[i+1], io.SeekStart)
+				return err
+			}
+		}
+	}
+
+	_, err := f.Seek(end, io.SeekStart)
 
 	return err
 }

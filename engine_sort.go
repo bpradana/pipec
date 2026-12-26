@@ -70,12 +70,17 @@ func (a *accumulator) finish() error {
 			}
 		}
 	case "freq", "unique":
+		if a.runs != nil {
+			a.finishRuns()
+			return a.runs.write(a.out)
+		}
+
 		for _, key := range slices.Sorted(maps.Keys(a.keys)) {
 			var err error
 			if a.Sink == "unique" {
 				_, err = fmt.Fprintln(a.out, key)
 			} else {
-				_, err = fmt.Fprintf(a.out, "%7d %s\n", a.keys[key], key)
+				err = writeFrequency(a.out, key, a.keys[key])
 			}
 
 			if err != nil {

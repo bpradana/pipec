@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"regexp"
 	"strconv"
 	"sync"
 	"syscall"
@@ -18,6 +17,7 @@ import (
 
 type pipeline struct{ Stages []plan }
 type plan struct {
+	ArrayFields                            []string
 	N                                      int
 	CheckMatches                           bool
 	Args, Labels                           []string
@@ -133,16 +133,18 @@ func supervise(stages []plan) int {
 }
 
 type accumulator struct {
+	runs *frequencyRuns
 	plan
 	out          *bufio.Writer
 	count        uint64
 	keys         map[string]uint64
 	limit        int
-	patterns     []*regexp.Regexp
+	patterns     []matcher
 	buffers      [][]byte
 	rows         []string
 	emitted      bool
 	unterminated bool
+	byteMode     bool
 }
 
 func (s plan) run(input *os.File, output *os.File) (status int) {
@@ -160,12 +162,24 @@ func (s plan) run(input *os.File, output *os.File) (status int) {
 		return 0
 	}
 
-	a.patterns = make([]*regexp.Regexp, len(s.Ops))
+	a.byteMode = !s.JSON
+	for _, op := range s.Ops {
+		if op.Kind != "tr" {
+			a.byteMode = false
+			break
+		}
+	}
+
+	if a.byteMode && s.Sink == "" {
+		return copyTranslated(input, output, s.Ops)
+	}
+
+	a.patterns = make([]matcher, len(s.Ops))
 
 	a.buffers = make([][]byte, len(s.Ops))
 	for i, op := range s.Ops {
 		if op.Regex {
-			a.patterns[i] = regexp.MustCompile(op.Pattern)
+			a.patterns[i] = compileMatcher(op.Pattern)
 		}
 	}
 
@@ -181,6 +195,10 @@ func (s plan) run(input *os.File, output *os.File) (status int) {
 
 			a.limit = n
 		}
+	}
+
+	if s.Sink == "freq" && a.limit == 0 {
+		a.runs = new(frequencyRuns)
 	}
 
 	var err error
@@ -211,6 +229,23 @@ func (s plan) run(input *os.File, output *os.File) (status int) {
 }
 
 func (a *accumulator) readText(in *bufio.Reader) error {
+	if a.Sink == "count" && a.byteMode {
+		// ASCII translation leaves newline bytes untouched.
+		buf := make([]byte, 128<<10)
+		for {
+			n, err := in.Read(buf)
+			a.count += uint64(bytes.Count(buf[:n], []byte{'\n'}))
+
+			if err == io.EOF {
+				return nil
+			}
+
+			if err != nil {
+				return err
+			}
+		}
+	}
+
 	var pending []byte
 
 	for {
@@ -226,10 +261,10 @@ func (a *accumulator) readText(in *bufio.Reader) error {
 
 		if len(pending) > 0 {
 			line = append(pending, line...)
-			pending = nil
+			pending = line[:0]
 		}
 
-		if err == io.EOF && (len(line) == 0 || a.Sink == "count" && len(a.Ops) == 0) {
+		if err == io.EOF && (len(line) == 0) {
 			return nil
 		}
 
@@ -237,7 +272,7 @@ func (a *accumulator) readText(in *bufio.Reader) error {
 			line = line[:len(line)-1]
 		}
 
-		a.unterminated = err == io.EOF && len(a.Ops) == 0 && a.Sink == "head"
+		a.unterminated = err == io.EOF && a.byteMode && a.Sink == "head"
 		if e := a.consume(line); e != nil {
 			return e
 		}
@@ -302,6 +337,18 @@ func fields(line []byte, op operation, buf []byte) []byte {
 
 func (a *accumulator) consume(line []byte) error {
 	for i, op := range a.Ops {
+		if op.Kind == "tr" {
+			// JSON projections can borrow parser storage. Translate a private copy.
+			if a.JSON {
+				a.buffers[i] = append(a.buffers[i][:0], line...)
+				line = a.buffers[i]
+			}
+
+			translate(line, op.Delim)
+
+			continue
+		}
+
 		if op.Kind == "cut" {
 			if len(op.Fields) == 1 {
 				line = field(line, op.Delim, op.Fields[0])
@@ -320,7 +367,7 @@ func (a *accumulator) consume(line []byte) error {
 
 		var match bool
 		if op.Regex {
-			match = a.patterns[i].Match(line)
+			match = a.patterns[i].match(line)
 		} else {
 			match = bytes.Contains(line, []byte(op.Pattern))
 		}
@@ -337,6 +384,11 @@ func (a *accumulator) consume(line []byte) error {
 	case "count":
 		a.count++
 	case "top", "freq", "unique":
+		if a.runs != nil {
+			a.addFrequency(line)
+			return nil
+		}
+
 		if a.limit > 0 && len(a.keys) >= a.limit && a.keys[string(line)] == 0 {
 			return errors.New("distinct key limit exceeded")
 		}

@@ -14,23 +14,13 @@ SMOKE=1 RUNS=1 mise run bench-full
 
 On Linux with Python 3.11 or newer and the tools listed in the [README](../README.md), these commands write `bin/matrix.json` and `bin/matrix.md`. To rebuild the committed report without retiming, run `python3 bench/report.py bench/matrix.json`. The smoke run is unsuitable for speed comparisons.
 
-### Why direct execution
-
-Before switching the default, we compared a minimal direct runner with [the old compiler](https://github.com/bpradana/pipec/commit/87d940bd1bd30340f050c270a7c1178568ce508f) on the same one million log lines. The query was `cut -d ' ' -f 3 | sort | uniq -c`. Nine timed runs after a warm-up yielded these median wall times.
-
-| Bash | Previous saved binary | Previous cached CLI | Serial prototype |
-| ---: | ---: | ---: | ---: |
-| 349.33 ms | 95.19 ms | 98.72 ms | 98.00 ms |
-
-This experiment captured stdout for equality checks on every run. The prototype handled only the benchmark input shape. Its proximity to the previous binary justified building the full executor. Use the expanded suite for comparisons of the finished CLI across worker counts. [Historical cached measurements](https://github.com/bpradana/pipec/blob/87d940bd1bd30340f050c270a7c1178568ce508f/bench/matrix.md) are from an earlier run.
-
 ### What varies
 
 | Group | Inputs and purpose |
 | --- | --- |
 | Scale | Same four-stage pipeline, 100 through 3 million log records |
 | Text | One million rows, including plain wc, filters, projection, regex, frequencies and top ten |
-| External | One million rows with an external program first, between groups, last or throughout |
+| External | One million rows, with cat, tr or head in various positions. These command forms run natively even with --external. |
 | Match rate | 500,000 fixed-width rows, with 1%, 20%, 90% or 100% matches in each block of 100 |
 | Cardinality | 500,000 records with 1, 256, 65,536 or 500,000 distinct keys |
 | Record length | 32 MiB per file, including delimiters, with 64 B, 4 KiB, 256 KiB or 512 KiB records. The last size exceeds the native read buffer |
@@ -44,10 +34,12 @@ This experiment captured stdout for equality checks on every run. The prototype 
 - Wall time includes startup. CPU samples use the change in child user and system time reported by getrusage. CPU time can exceed wall time. Check the median absolute deviations in the full results before interpreting small differences.
 - Measure explicit builds three times after warming the Go build cache. These times are separate from all execution samples. The compiler may reuse Go linker output. A clean installation can require dependency downloads and additional compilation.
 
-The smaller `mise run bench` suite compares prebuilt binaries against Bash. The [original samples](results.json) predate the direct engine.
+### Interpreting the cases
 
-### Reading the results
+The labels describe the reference commands. Every case includes CLI startup and uses the same input for both implementations. The four `external-*` cases pass `--external` so the planner may use installed commands. Their cat, tr and head forms are native. They do not measure network requests or arbitrary child-process overhead.
 
-The direct CLI beat Bash in 26 of 33 cases on this host. In the million-row frequency test it took 37.29 ms with six workers and 108.39 ms with one. The top-ten pipeline took 37.60 ms and 104.12 ms respectively. The single-core comparison changes GOMAXPROCS for the full runtime, including GC.
+The `json-selector` and `json-interpreter` queries differ only by grouping parentheses. Both use the specialized selector. The suite counts the two invocations separately. The array case projects two string fields. More complex jq work can have very different costs.
 
-Choose the system utilities for some inputs. The anchored case-insensitive regex took 480.74 ms here versus 79.63 ms in GNU grep. When all 500,000 keys were unique, producing the frequency listing took 967.90 ms versus 206.32 ms in Bash. The heap reduces ranking work for a short top-N list. The hash table still stores all distinct keys.
+The `keys-500000` input contains unique, ascending keys. The `keys-65536` input cycles through ascending keys. Both benefit from sorted batches. Shuffled identifiers, large values and memory pressure can change the outcome. The test suite checks shuffled-key correctness separately.
+
+The [six-case suite](run.py) compares saved binaries with Bash. Run `mise run bench` to write `bin/results.json`.

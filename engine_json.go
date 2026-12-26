@@ -60,6 +60,8 @@ func (a *accumulator) readJSON(stream io.Reader) (int, error) {
 		path = strings.Split(a.Query[1:], ".")
 	}
 
+	var array []byte
+
 	decoder := json.NewDecoder(stream)
 	status := 0
 
@@ -92,7 +94,7 @@ func (a *accumulator) readJSON(stream io.Reader) (int, error) {
 			continue
 		}
 
-		if direct || a.MatchKey != "" {
+		if direct || a.MatchKey != "" || len(a.ArrayFields) > 0 {
 			if obj, e := parser.ParseBytes(raw); e == nil {
 				if direct {
 					value := obj
@@ -117,6 +119,19 @@ func (a *accumulator) readJSON(stream io.Reader) (int, error) {
 						}
 
 						continue
+					}
+				} else if len(a.ArrayFields) > 0 {
+					if obj.Type() == fastjson.TypeObject && bytes.IndexByte(raw, '\\') < 0 {
+						var ok bool
+
+						array, ok = projectArray(array[:0], obj, a.ArrayFields)
+						if ok {
+							if err := a.consume(array); err != nil {
+								return 1, err
+							}
+
+							continue
+						}
 					}
 				} else if obj.Type() == fastjson.TypeObject {
 					v := obj.Get(a.MatchKey)
@@ -188,4 +203,30 @@ func (a *accumulator) rawString(b []byte) error {
 
 		b = rest
 	}
+}
+
+// For simple string fields the raw representation is already compact JSON.
+// Delegate other types and escaped values to gojq for its formatting rules.
+func projectArray(dst []byte, obj *fastjson.Value, fields []string) ([]byte, bool) {
+	dst = append(dst, '[')
+
+	for i, name := range fields {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+
+		v := obj.Get(name)
+		if v == nil {
+			dst = append(dst, "null"...)
+			continue
+		}
+
+		if v.Type() != fastjson.TypeString {
+			return dst, false
+		}
+
+		dst = v.MarshalTo(dst)
+	}
+
+	return append(dst, ']'), true
 }

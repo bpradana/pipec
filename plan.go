@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/itchyny/gojq"
 )
@@ -20,6 +21,8 @@ func (p *pipeline) appendStage(stage plan) {
 	p.Stages = append(p.Stages, stage)
 }
 
+var arrayProjection = regexp.MustCompile(`^\[\s*\.[a-zA-Z_][a-zA-Z_0-9]*(?:\s*,\s*\.[a-zA-Z_][a-zA-Z_0-9]*)*\s*\]$`)
+
 func jsonStage(flag, query string) (plan, error) {
 	q, err := gojq.Parse(query)
 	if err != nil {
@@ -31,6 +34,20 @@ func jsonStage(flag, query string) (plan, error) {
 	}
 
 	stage := plan{JSON: true, Raw: flag == "-r", Query: query, Labels: []string{"jq (gojq)"}}
+	// Ignore redundant grouping only when it encloses the entire expression.
+	for q.Term != nil && q.Term.Type == gojq.TermTypeQuery && len(q.Term.SuffixList) == 0 && len(q.FuncDefs) == 0 && len(q.Imports) == 0 && q.Meta == nil {
+		q = q.Term.Query
+		query = q.String()
+	}
+
+	if arrayProjection.MatchString(query) {
+		for _, field := range strings.Split(strings.Trim(query, "[]"), ",") {
+			stage.ArrayFields = append(stage.ArrayFields, strings.TrimSpace(field)[1:])
+		}
+
+		stage.Labels[0] = "jq (array projection)"
+	}
+
 	if m := selectField.FindStringSubmatch(query); stage.Raw && m != nil {
 		stage.MatchKey, stage.MatchValue, stage.OutputKey = m[1], m[2], m[3]
 		stage.Labels[0] = "jq (specialized selector)"
@@ -40,6 +57,14 @@ func jsonStage(flag, query string) (plan, error) {
 }
 
 func planCommands(cmds [][]string, external bool) (pipeline, error) {
+	// Remove identity stages before matching adjacent operators.
+	if len(cmds) > 1 {
+		cmds = slices.DeleteFunc(cmds, func(args []string) bool { return slices.Equal(args, []string{"cat"}) })
+		if len(cmds) == 0 {
+			cmds = [][]string{{"cat"}}
+		}
+	}
+
 	var (
 		result pipeline
 		stage  plan
@@ -66,6 +91,18 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 			}
 
 			stage = next
+
+			continue
+		case slices.Equal(a, []string{"cat"}):
+			// A bare stdin-to-stdout copy is the identity, including for binary input.
+			if len(cmds) == 1 {
+				stage.Labels = []string{"copy"}
+			}
+
+			continue
+		case slices.Equal(a, []string{"tr", "a-z", "A-Z"}) || slices.Equal(a, []string{"tr", "A-Z", "a-z"}):
+			stage.Ops = append(stage.Ops, operation{Kind: "tr", Delim: a[2][0]})
+			stage.Labels = append(stage.Labels, "tr ASCII "+a[2])
 
 			continue
 		case a[0] == "grep":
