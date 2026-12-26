@@ -12,9 +12,20 @@ def median(case, mode, column=0):
 def report(data):
     cases = data["cases"]
     print("# End-to-end pipeline benchmark\n")
-    print("All times are medians in milliseconds. Ratios above 1× favor pipec. "
-          "Direct measures the default CLI. Serial sets GOMAXPROCS=1. "
-          "The binary column runs the saved executable directly.\n")
+    if data["smoke"]:
+        print("**Smoke test with shortened inputs. Use this run to check correctness only.**\n")
+    print(f"{len(cases)} workloads, {data['runs']} execution rounds per workload. "
+          f"Each pipec configuration matched Bash output length and SHA-256 before timing.\n")
+    print(f"The benchmark ran on `{data['platform']}` "
+          f"with `{data['versions']['go version']}`, "
+          f"`GOMAXPROCS={data['gomaxprocs'] or 'default'}` and `LC_ALL={data.get('locale', 'C')}`.\n")
+    print("Times are medians in milliseconds, including startup. Speedup divides Bash time by pipec time. "
+          "Ratios above 1× favor pipec. Direct runs the CLI. Serial runs the CLI with GOMAXPROCS=1. "
+          "Binary runs the saved program. Build measures compilation separately.\n")
+    ratios = {c["name"]: median(c, "unix") / median(c, "direct") for c in cases}
+    print(f"Median direct speedup across workloads was **{statistics.median(ratios.values()):.2f}×**. "
+          f"The range was {min(ratios.values()):.2f}× (`{min(ratios, key=ratios.get)}`) "
+          f"to {max(ratios.values()):.2f}× (`{max(ratios, key=ratios.get)}`).\n")
     for mode, name in [("direct", "Direct CLI"), ("binary", "Prebuilt executable"), ("serial", "Single-core CLI")]:
         wins = sum(median(c, mode) < median(c, "unix") for c in cases)
         print(f"- {name} was faster than Bash on {wins} of {len(cases)} cases.")
@@ -41,7 +52,7 @@ def report(data):
     print("\n## Reference commands\n")
     for pipeline in dict.fromkeys(c["pipeline"] for c in cases):
         names = [c["name"] for c in cases if c["pipeline"] == pipeline]
-        print(f"- {', '.join(names)} use `{pipeline}`.")
+        print(f"- {', '.join(names)} {'uses' if len(names) == 1 else 'use'} `{pipeline}`.")
 
 
 if __name__ == "__main__":

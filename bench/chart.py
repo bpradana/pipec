@@ -4,12 +4,14 @@ import math
 import statistics
 import sys
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 from report import median
 
 
 def chart(cases):
-    ratios = sorted(median(c, "unix") / median(c, "direct") for c in cases)
+    ranked = sorted((median(c, "unix") / median(c, "direct"), c["name"]) for c in cases)
+    ratios = [ratio for ratio, _ in ranked]
     wins = sum(v > 1 for v in ratios)
     ceiling = max(4, 4 * math.ceil(ratios[-1] / 4))
     print(f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 390" role="img" aria-labelledby="title desc">
@@ -33,12 +35,13 @@ def chart(cases):
         print(f'    <line x1="88" y1="{y:.2f}" x2="958" y2="{y:.2f}" stroke="{color}" stroke-dasharray="5 5"/>')
         print(f'    <text x="73" y="{y+6:.2f}" text-anchor="end" font-size="16" fill="#a5bfce">{value}×</text>')
     step = 870 / len(ratios)
-    for i, ratio in enumerate(ratios):
+    for i, (ratio, name) in enumerate(ranked):
         height = ratio * scale
         color = "#64e6c0" if ratio > 1 else "#ffa976"
         if i == len(ratios) // 2:
             color = "#f1ff93"
-        print(f'    <rect x="{88+(i+0.13)*step:.2f}" y="{325-height:.2f}" width="{step*0.74:.2f}" height="{height:.2f}" rx="3" fill="{color}"/>')
+        print(f'    <rect x="{88+(i+0.13)*step:.2f}" y="{325-height:.2f}" width="{step*0.74:.2f}" height="{height:.2f}" rx="3" fill="{color}">'
+              f'<title>{escape(name)} · {ratio:.2f}×</title></rect>')
     print(f'''    <path d="M88 325H958" stroke="#496070"/>
     <text x="88" y="362" font-size="17" fill="#a5bfce">Each bar is one workload, sorted by speedup</text>
     <text x="958" y="362" text-anchor="end" font-size="17" fill="#a5bfce">1× = Bash</text>

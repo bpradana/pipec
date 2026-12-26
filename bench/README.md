@@ -4,46 +4,62 @@
 
 ## Expanded suite
 
-The 33 cases compare Bash with GNU tools, direct execution, single-core execution and an executable created by `pipec build`. The default CLI parses the pipeline on each invocation. The saved binary loads an embedded plan. Both use the same engine.
+The suite compares 41 pipelines in four configurations. Bash runs the reference commands. The direct CLI parses and runs the pipeline on every invocation. The serial CLI does the same with `GOMAXPROCS=1`. A saved executable loads a plan compiled by `pipec build`. The report lists build time separately.
+
+### Reproduce the run
+
+Use Linux, Python 3.11 or newer, the [development tools](../docs/development.md), and the pinned Go toolchain. Run these commands from the repository root.
 
 ```sh
-GOMAXPROCS=6 mise run bench-full
-# Quick output check with shorter inputs
+# Full measurements
+GOMAXPROCS=6 RUNS=7 mise run bench-full
+
+# Optional quick check with shorter inputs, which replaces the files in bin/
 SMOKE=1 RUNS=1 mise run bench-full
 ```
 
-On Linux with Python 3.11 or newer and the tools listed in the [README](../README.md), these commands write `bin/matrix.json` and `bin/matrix.md`. To rebuild the committed report without retiming, run `python3 bench/report.py bench/matrix.json`. The smoke run is unsuitable for speed comparisons.
+The task writes `bin/matrix.json` and `bin/matrix.md`. Use smoke results only for correctness checks. To regenerate the committed report and chart from the saved measurements without retiming, run
 
-### What varies
+```sh
+python3 -B bench/report.py bench/matrix.json > bench/matrix.md
+python3 -B bench/chart.py bench/matrix.json > bench/speedup.svg
+```
 
-| Group | Inputs and purpose |
-| --- | --- |
-| Scale | Same four-stage pipeline, 100 through 3 million log records |
-| Text | One million rows, including plain wc, filters, projection, regex, frequencies and top ten |
-| External | One million rows, with cat, tr or head in various positions. These command forms run natively even with --external. |
-| Match rate | 500,000 fixed-width rows, with 1%, 20%, 90% or 100% matches in each block of 100 |
-| Cardinality | 500,000 records with 1, 256, 65,536 or 500,000 distinct keys |
-| Record length | 32 MiB per file, including delimiters, with 64 B, 4 KiB, 256 KiB or 512 KiB records. The last size exceeds the native read buffer |
-| JSON | 100,000 objects, including equivalent specialized and interpreted queries, projection, compact arrays and a second jq stage |
+### Workloads
 
-### Protocol
+| Group | Cases | Input and purpose |
+| --- | ---: | --- |
+| Scale | 5 | Same four-stage pipeline on 100 to 3 million log records |
+| Text | 9 | One million rows for counting, filtering, projection, grouping, top ten, regex alternation and repetition |
+| Command placement | 4 | One million rows with cat, tr or head at different positions |
+| Shuffled integers | 4 | Two million distinct keys for unique sort and frequencies, one million for descending numeric sort and its top ten |
+| Match rate | 4 | 500,000 rows with 1%, 20%, 90% or 100% matches in each block of 100 |
+| Cardinality | 4 | 500,000 records with 1, 256, 65,536 or 500,000 distinct keys |
+| Record length | 4 | 32 MiB per file with records of 64 B, 4 KiB, 256 KiB or 512 KiB including delimiters |
+| JSON | 7 | 100,000 objects for equality and inequality selectors, field, object and array projections, and two jq stages |
 
-- Linux x86-64 sandbox on AMD EPYC 9V74, GOMAXPROCS=6, Go 1.25.5, Bash 5.2.37, GNU grep 3.11, GNU coreutils 9.7, jq 1.7, `LC_ALL=C`. These are single-host measurements with warm filesystem caches. No CPU pinning or network transfers.
-- Generate deterministic files outside the timed section. For each case, compare output length and SHA-256 of the saved binary and both CLI configurations to Bash. Bash uses pipefail except for top ten, where head can intentionally close its input early. All measured commands must exit successfully.
-- Reopen the input regular file on stdin and write timed stdout to /dev/null except for the regex case, which captures the count for all four modes. GNU grep can stop at the first match when writing directly to /dev/null. Programs may optimize writes to /dev/null. Each of seven rounds runs the four configurations in a shuffled order using seed 73. The single-core CLI uses GOMAXPROCS=1. The number of active workers in other runs depends on the pipeline and input size.
-- Wall time includes startup. CPU samples use the change in child user and system time reported by getrusage. CPU time can exceed wall time. Check the median absolute deviations in the full results before interpreting small differences.
-- Measure explicit builds three times after warming the Go build cache. These times are separate from all execution samples. The compiler may reuse Go linker output. A clean installation can require dependency downloads and additional compilation.
+### Measurement protocol
 
-### Interpreting the cases
+The 26 December 2026 benchmark ran in a Debian Bookworm container on Linux ARM64 under OrbStack, with eight logical CPUs available and `GOMAXPROCS=6`. The toolchain included Go 1.26.10, Python 3.11.2, Bash 5.2.15, GNU grep 3.8, GNU coreutils 9.1 and jq 1.6 with `LC_ALL=C`.
 
-The labels describe the reference commands. Every case includes CLI startup and uses the same input for both implementations. The four `external-*` cases pass `--external` so the planner may use installed commands. Their cat, tr and head forms are native. They do not measure network requests or arbitrary child-process overhead.
+1. Generate deterministic files outside the timed section. Build the saved executable and check each pipec configuration against Bash using output length and SHA-256. Commands must succeed. Bash uses `pipefail` except in `top10` and `numeric-top`, where head can close its input early.
+2. Run seven rounds with the four configurations shuffled each round using seed 73. Reopen the regular file on stdin for each run. The filesystem and Go build caches are warm. CPU affinity is unrestricted.
+3. Send timed output to `/dev/null` except for `regex` and `alternation`. Capture those counts through a pipe in every configuration because GNU grep can stop after the first match when writing directly to `/dev/null`.
+4. Include process startup in wall time. Calculate CPU time from the change in child user and system time reported by `getrusage`. Parallel jobs can use more CPU time than elapsed time. Check the median absolute deviations before interpreting small differences.
+5. Measure explicit builds separately in the first three rounds. Go may reuse linker output. A clean installation can require downloads and additional compilation.
 
-The `json-selector` and `json-interpreter` queries differ only by grouping parentheses. Both use the specialized selector. The suite counts the two invocations separately. The array case projects two string fields. More complex jq work can have very different costs.
+### Interpreting the results
 
-The `keys-500000` input contains unique, ascending keys. The `keys-65536` input cycles through ascending keys. Both benefit from sorted batches. Shuffled identifiers, large values and memory pressure can change the outcome. The test suite checks shuffled-key correctness separately.
+The chart gives every workload equal weight. Its median is the median of the individual Bash-to-CLI ratios. It does not estimate total time saved for a particular mix of jobs.
 
-The [six-case suite](run.py) compares saved binaries with Bash. Run `mise run bench` to write `bin/results.json`.
+The four `external-*` cases pass `--external`. Their cat, tr and head commands run natively, so these cases measure command placement within a fused pipeline.
+
+The `json-selector` and `json-interpreter` queries differ only by grouping parentheses. Both use the specialized selector and count separately. The `json-object` and `json-array` cases include a final line count. General jq queries may behave differently.
+
+The `keys-500000` input contains ascending unique keys and `keys-65536` cycles through ascending keys. The shuffled cases use a seeded permutation of distinct integers. They also differ in size and pipeline shape. Compare `numeric` with `numeric-top` to see the effect of requesting only ten rows on the same input.
 
 ## Additional comparisons
 
-`mise run bench-compare` checks identical top-ten output and times pipec, a coreutils pipeline, awk and the DuckDB CLI when installed. Set `ROWS` and `RUNS` to adjust the sample. The expanded matrix adds shuffled distinct keys, numeric sort and top-N, regex alternation and intervals, jq inequality and object projection. The committed chart and matrix describe the original benchmark run.
+The [six-case suite](run.py) compares saved binaries with Bash. Run `mise run bench` to write `bin/results.json`.
+
+`mise run bench-compare` checks identical top-ten output and times pipec, a coreutils pipeline, awk and the DuckDB CLI when installed. Set `ROWS` and `RUNS` to adjust the sample. These timings are separate from the 41-case matrix.

@@ -32,7 +32,7 @@ Use `--help` on a subcommand to see its flags. The CLI keeps pipeline data separ
 
 ## External programs
 
-**Only run trusted pipelines.** Unknown commands, unsupported options and patterns outside the native subset can run installed programs automatically. This changes the default for existing scripts. Use `--native-only` to fail instead. The old `--external` flag is accepted for compatibility. Native execution still allows reading files and consuming resources.
+**Only run trusted pipelines.** Unknown commands, unsupported options and patterns outside the native subset can run installed programs automatically. Use `--native-only` to reject those stages. The optional `--external` flag matches the default behavior. Native execution still allows reading files and consuming resources.
 
 External programs inherit the environment, working directory and stderr. Arguments are passed directly and may be code to the receiving program. Fallbacks for native command names get `LC_ALL=C`. An explicit executable path bypasses native dispatch and inherits the original locale. Use a trusted PATH and keep credentials out of arguments and saved programs. Build lists external dependencies, which must exist on the target machine.
 
