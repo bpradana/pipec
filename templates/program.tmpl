@@ -1,0 +1,104 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	{{- if .Supervised}}
+	"context"
+	"errors"
+	"os/exec"
+	"os/signal"
+	"syscall"
+	{{- end}}
+	{{- if or .Text .JSON}}
+	"bufio"
+	{{if .UsesBytes}}"bytes"{{end}}
+	"io"
+	{{- end}}
+	{{- if .Frequency}}
+	"maps"
+	"slices"
+	"strconv"
+	{{- end}}
+	{{- if .JSON}}
+	"encoding/json"
+
+	"github.com/itchyny/gojq"
+	{{- if .Fast}}
+	"github.com/valyala/fastjson"
+	{{- end}}
+	{{- end}}
+)
+
+{{if .Supervised}}
+{{template "supervisor.tmpl" .}}
+{{end}}
+
+{{if .Cut}}
+// field returns a view into the record and preserves undelimited lines.
+func field(line []byte, delim byte, n int) []byte {
+	for i := 1; i < n; i++ {
+		j := bytes.IndexByte(line, delim)
+		if j < 0 {
+			if i == 1 {
+				return line
+			}
+
+			return nil
+		}
+
+		line = line[j+1:]
+	}
+
+	if j := bytes.IndexByte(line, delim); j >= 0 {
+		return line[:j]
+	}
+
+	return line
+}
+{{end}}
+
+{{- range $i, $stage := .Stages}}
+{{if not .Args}}
+func native{{$i}}() error {
+	{{template "native.tmpl" .}}
+}
+{{end}}
+{{end}}
+
+func main() {
+	{{- if .Supervised}}
+	if len(os.Args) == 1 {
+		os.Exit(supervise([][]string{
+			{{- range .Stages}}
+			{{if .Args}}{ {{range .Args}}{{printf "%q" .}}, {{end}} },{{else}}nil,{{end}}
+			{{- end}}
+		}))
+	}
+
+	var err error
+
+	switch os.Args[1] {
+	{{- range $i, $stage := .Stages}}
+	{{- if not .Args}}
+	case "--stage-{{$i}}":
+		err = native{{$i}}()
+	{{- end}}
+	{{- end}}
+	default:
+		fmt.Fprintln(os.Stderr, "expected input on stdin")
+		os.Exit(2)
+	}
+	{{- else}}
+	if len(os.Args) != 1 {
+		fmt.Fprintln(os.Stderr, "expected input on stdin")
+		os.Exit(2)
+	}
+
+	err := native0()
+	{{- end}}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "pipec:", err)
+		os.Exit(1)
+	}
+}

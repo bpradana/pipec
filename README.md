@@ -1,20 +1,21 @@
 # pipec
 
-Compile a Unix pipeline into a reusable Go executable. Fuse filters, field extraction, and counting into one pass. Keep existing tools such as curl, wget, and tr wherever you need them.
+Run a quoted Unix pipeline in one command. pipec compiles the pipeline on first use, caches the executable, and runs it immediately. Later runs reuse the executable with fresh input.
 
 ```sh
-pipec build -o count-errors 'grep -F ERROR | grep -vF debug | wc -l'
-./count-errors < access.log
+pipec 'grep -F ERROR | grep -vF debug | wc -l' < access.log
 ```
 
 Use pipec for repeated batch jobs over text logs and JSON streams. The compiler targets Linux and a documented subset of Unix behavior. Check output against your existing pipeline before deploying a new job.
 
 ## Install
 
-With Go 1.25.5 or later and your Go bin directory on PATH, run
+Install with Go 1.25.5 or later.
 
 ```sh
 go install github.com/bpradana/pipec@latest
+bin=$(go env GOBIN)
+export PATH="${bin:-$(go env GOPATH)/bin}:$PATH"
 pipec version
 ```
 
@@ -24,7 +25,7 @@ Keep Go on PATH for compilation and cached runs. The first build may download de
 
 ```sh
 printf 'INFO alice\nERROR bob\nERROR bob\n' |
-  pipec run "grep -F ERROR | cut -d ' ' -f 2 | sort | uniq -c"
+  pipec "grep -F ERROR | cut -d ' ' -f 2 | sort | uniq -c"
 #       2 bob
 ```
 
@@ -33,8 +34,8 @@ Quote the whole pipeline as one argument. Put input and output redirection in th
 ### Stream JSON
 
 ```sh
-pipec build -o users "jq -r 'select(.level == \"ERROR\") | .user' | sort | uniq -c"
-printf '%s\n' '{"level":"ERROR","user":"alice"}' | ./users
+printf '%s\n' '{"level":"ERROR","user":"alice"}' |
+  pipec "jq -r 'select(.level == \"ERROR\") | .user' | sort | uniq -c"
 #       1 alice
 ```
 
@@ -45,7 +46,7 @@ A simple equality test and string projection can use a specialized selector. Oth
 ```sh
 pipeline="curl -fsS --max-time 30 https://api.github.com/repos/golang/go | jq -r '.full_name' | wc -l"
 pipec explain --external "$pipeline"
-pipec run --external "$pipeline"
+pipec --external "$pipeline"
 ```
 
 ```text
@@ -55,7 +56,7 @@ pipec run --external "$pipeline"
 ```
 
 ```sh
-pipec run --external "wget -qO- https://api.github.com/repos/golang/go | jq -r '.full_name'"
+pipec --external "wget -qO- https://api.github.com/repos/golang/go | jq -r '.full_name'"
 ```
 
 The default mode rejects stages it cannot compile. With `--external`, unsupported executable names and option combinations can run as literal argument vectors. Check the plan first. External programs inherit the environment, working directory and stderr. They run only when the generated executable runs.
@@ -64,13 +65,21 @@ The default mode rejects stages it cannot compile. With `--external`, unsupporte
 
 | Command | Behavior |
 | --- | --- |
-| `pipec run PIPELINE` | Build on a cache miss and execute with inherited standard streams |
+| `pipec PIPELINE` | Compile if needed and run with inherited standard streams |
+| `pipec run PIPELINE` | Explicit alias for the default behavior |
 | `pipec build -o FILE PIPELINE` | Write a reusable executable to FILE |
 | `pipec explain PIPELINE` | Print execution groups and pipe count without running the pipeline |
 | `pipec emit PIPELINE` | Print formatted Go source for inspection |
 | `pipec version` | Print build and Go versions |
 
-Pass `--external` after the subcommand and before the pipeline. Use `pipec help` for examples.
+Put `--external` before the quoted pipeline, after any explicit subcommand. Use `pipec help` for examples.
+
+To save an executable for deployment, use the explicit build command.
+
+```sh
+pipec build -o users "jq -r '.user' | sort | uniq -c"
+./users < events.jsonl
+```
 
 ## Compatibility
 
@@ -108,4 +117,4 @@ mise run race
 mise run bench
 ```
 
-The CLI builds to `bin/pipec`. Tests compare stdout with real utilities and exercise HTTP downloads through a loopback server. The benchmark writes `bin/results.json`. For a quick check, use `ROWS=20000 RUNS=1 mise run bench`.
+Run `mise run fmt` to apply gofmt, goimports, and lint fixes including `wsl_v5`. The CLI builds to `bin/pipec`. Tests compare stdout with real utilities and exercise HTTP downloads through a loopback server. The benchmark writes `bin/results.json`. For a quick check, use `ROWS=20000 RUNS=1 mise run bench`.

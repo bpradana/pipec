@@ -19,6 +19,7 @@ func TestReject(t *testing.T) {
 // The reference shell only receives fixed test literals.
 func TestUnix(t *testing.T) {
 	t.Setenv("LC_ALL", "C")
+
 	for _, tc := range []struct{ src, input string }{
 		{"grep -F api | grep -vF debug | grep -F ERROR | wc -l", "api ERROR\napi debug ERROR\napi ERROR"},
 		{"cut -d ',' -f 3 | sort | uniq -c", "a,b,z\nblank\n,,z\n,,\na,b\n,,x\r\n,,a"},
@@ -36,15 +37,19 @@ func TestUnix(t *testing.T) {
 			if err := run([]string{"build", "-o", out, tc.src}); err != nil {
 				t.Fatal(err)
 			}
+
 			execute := func(cmd *exec.Cmd) []byte {
 				cmd.Stdin = strings.NewReader(tc.input)
+
 				data, err := cmd.CombinedOutput()
 				if err != nil {
 					t.Fatalf("%v: %.200s", err, data)
 				}
+
 				return data
 			}
 			want := execute(exec.Command("bash", "-c", tc.src))
+
 			got := execute(exec.Command(out))
 			if !bytes.Equal(got, want) {
 				t.Fatalf("got %.100q, want %.100q", got, want)

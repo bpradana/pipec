@@ -12,7 +12,7 @@ run = "go test -count=1 ./..."
 run = "golangci-lint run"
 
 [tasks.fmt]
-run = "go fmt ./..."
+run = "golangci-lint fmt && golangci-lint run --fix"
 
 [tasks.bench]
 depends = ["build"]

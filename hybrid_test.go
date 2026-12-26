@@ -16,25 +16,33 @@ import (
 
 func compile(t *testing.T, src string) string {
 	t.Helper()
+
 	path := filepath.Join(t.TempDir(), "worker")
 	if err := run([]string{"build", "--external", "-o", path, src}); err != nil {
 		t.Fatal(err)
 	}
+
 	return path
 }
 
 func execute(t *testing.T, path, input string, status int, args ...string) string {
 	t.Helper()
+
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
+
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Stdin = strings.NewReader(input)
+
 	var stderr bytes.Buffer
+
 	cmd.Stderr = &stderr
+
 	out, err := cmd.Output()
 	if ctx.Err() != nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != status {
 		t.Fatalf("expected status %d: %v, stderr %s", status, err, stderr.String())
 	}
+
 	return string(out)
 }
 
@@ -44,9 +52,11 @@ func TestDownload(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
+
 		_, _ = fmt.Fprintln(w, `[{"user":"alice"},{"user":"bob"},{"user":"alice"}]`)
 	}))
 	defer server.Close()
+
 	for _, cmd := range []string{"curl -fsS", "wget -qO-"} {
 		t.Run(cmd, func(t *testing.T) {
 			path := compile(t, cmd+" "+server.URL+"/events | jq -r '.[] | .user' | sort | uniq -c")
@@ -55,6 +65,7 @@ func TestDownload(t *testing.T) {
 			}
 		})
 	}
+
 	execute(t, compile(t, "curl -fsS "+server.URL+"/missing | wc -l"), "", 22)
 }
 
@@ -91,10 +102,12 @@ func TestCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	cache, err := exec.Command("go", "env", "GOCACHE").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Setenv("GOCACHE", strings.TrimSpace(string(cache)))
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
@@ -103,24 +116,30 @@ func TestCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	before, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	second, err := cached(code)
 	if err != nil || second != path {
 		t.Fatalf("cache miss: %v", err)
 	}
+
 	after, err := os.Stat(second)
 	if err != nil || !os.SameFile(before, after) {
 		t.Fatal("cache entry replaced")
 	}
+
 	if got := execute(t, path, "abc\n", 0); got != "1\n" {
 		t.Fatal(got)
 	}
+
 	if err = os.Chmod(filepath.Dir(path), 0755); err != nil {
 		t.Fatal(err)
 	}
+
 	if _, err = cached(code); err == nil {
 		t.Fatal("accepted shared cache")
 	}

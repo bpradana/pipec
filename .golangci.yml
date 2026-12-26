@@ -1,1 +1,10 @@
 version: "2"
+
+linters:
+  enable:
+    - wsl_v5
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

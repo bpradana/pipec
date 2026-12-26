@@ -1,0 +1,95 @@
+query, err := gojq.Parse({{printf "%q" .Query}})
+if err != nil {
+	return err
+}
+
+code, err := gojq.Compile(query)
+if err != nil {
+	return err
+}
+
+decoder := json.NewDecoder(in)
+decoder.UseNumber()
+
+{{- if .MatchKey}}
+var parser fastjson.Parser
+var raw json.RawMessage
+{{- end}}
+
+for {
+	var input any
+
+	{{- if .MatchKey}}
+	if err := decoder.Decode(&raw); err == io.EOF {
+		break
+	} else if err != nil {
+		return err
+	}
+
+	// Borrow parser storage only until consume returns. Escaped strings
+	// and complex outputs fall through to the general interpreter.
+	if raw[0] == '{' && !bytes.Contains(raw, []byte{'\\'}) {
+		if obj, e := parser.ParseBytes(raw); e == nil {
+			v := obj.Get({{printf "%q" .MatchKey}})
+			if v == nil || v.Type() != fastjson.TypeString || string(v.GetStringBytes()) != {{printf "%q" .MatchValue}} {
+				continue
+			}
+
+			field := obj.Get({{printf "%q" .OutputKey}})
+			if field != nil && field.Type() == fastjson.TypeString {
+				if err := consume(field.GetStringBytes()); err != nil {
+					return err
+				}
+
+				continue
+			}
+		}
+	}
+
+	fallback := json.NewDecoder(bytes.NewReader(raw))
+	fallback.UseNumber()
+
+	if err := fallback.Decode(&input); err != nil {
+		return err
+	}
+	{{- else}}
+	if err := decoder.Decode(&input); err == io.EOF {
+		break
+	} else if err != nil {
+		return err
+	}
+	{{- end}}
+
+	results := code.Run(input)
+	for {
+		value, ok := results.Next()
+		if !ok {
+			break
+		}
+
+		if err, ok := value.(error); ok {
+			return err
+		}
+
+		{{- if .Raw}}
+		if s, ok := value.(string); ok {
+			for _, line := range bytes.Split([]byte(s), []byte{'\n'}) {
+				if err := consume(line); err != nil {
+					return err
+				}
+			}
+
+			continue
+		}
+		{{- end}}
+
+		data, err := gojq.Marshal(value)
+		if err != nil {
+			return err
+		}
+
+		if err := consume(data); err != nil {
+			return err
+		}
+	}
+}
