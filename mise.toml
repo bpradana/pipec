@@ -30,3 +30,6 @@ run = "go test -race -count=1 ./..."
 [tasks.bench-full]
 depends = ["build"]
 run = "python3 -B bench/matrix.py && python3 bench/report.py bin/matrix.json > bin/matrix.md"
+
+[tasks.fuzz]
+run = "go test -run '^$' -fuzz '^FuzzUnix$' -fuzztime=30s -parallel=3"

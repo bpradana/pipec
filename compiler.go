@@ -3,18 +3,21 @@ package main
 import (
 	"bytes"
 	"embed"
+	"encoding/json"
 	"fmt"
 	"go/format"
+	"go/parser"
+	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"text/template"
+	"slices"
+	"strings"
 )
 
-//go:embed templates/*.tmpl
+//go:embed engine*.go
 var sources embed.FS
-
-var program = template.Must(template.ParseFS(sources, "templates/*.tmpl"))
 
 //go:embed go.mod
 var mod []byte
@@ -22,13 +25,68 @@ var mod []byte
 //go:embed go.sum
 var sum []byte
 
+// Embed the validated plan in a standalone copy of the same execution engine.
+// Only explicit builds and source inspection need this path.
 func generate(p pipeline) ([]byte, error) {
-	var buf bytes.Buffer
-	if err := program.ExecuteTemplate(&buf, "program.tmpl", p); err != nil {
+	names, err := sources.ReadDir(".")
+	if err != nil {
 		return nil, err
 	}
 
-	return format.Source(buf.Bytes())
+	imports := map[string]bool{}
+
+	var body bytes.Buffer
+
+	for _, entry := range names {
+		if strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+
+		data, err := sources.ReadFile(entry.Name())
+		if err != nil {
+			return nil, err
+		}
+
+		fs := token.NewFileSet()
+
+		file, err := parser.ParseFile(fs, entry.Name(), data, parser.ImportsOnly)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, spec := range file.Imports {
+			imports[spec.Path.Value] = true
+		}
+
+		offset := fs.Position(file.Decls[len(file.Decls)-1].End()).Offset
+		body.Write(data[offset:])
+	}
+
+	var src bytes.Buffer
+	src.WriteString("package main\nimport (\n")
+
+	for _, path := range slices.Sorted(maps.Keys(imports)) {
+		src.WriteString(path + "\n")
+	}
+
+	src.WriteString(")\n")
+	src.Write(body.Bytes())
+
+	data, err := json.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+
+	fmt.Fprintf(&src, `
+func main() {
+ if len(os.Args)!=1 {os.Exit(2)}
+ var p pipeline
+ if err:=json.Unmarshal([]byte(%q), &p);err!=nil{panic(err)}
+ os.Exit(executePlan(p))
+}
+`, data)
+
+	return format.Source(src.Bytes())
 }
 
 func build(code []byte, output string) error {

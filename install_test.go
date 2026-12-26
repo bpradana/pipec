@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// Exercise the installed CLI outside the checkout, including embedded templates
+// Exercise the installed CLI outside the checkout, including embedded sources
 // and module files used to compile the user's pipeline.
 func TestInstalledCLI(t *testing.T) {
 	bin := t.TempDir()
@@ -40,5 +40,24 @@ func TestInstalledCLI(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestDirectWithoutToolchain(t *testing.T) {
+	cli := filepath.Join(t.TempDir(), "pipec")
+	if out, err := exec.Command("go", "build", "-o", cli, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("PATH", t.TempDir())
+
+	if got := execute(t, cli, "a\nb\na\n", 0, "sort | uniq -c | sort -rn | head -n 1"); got != "      2 a\n" {
+		t.Fatal(got)
+	}
+
+	if files, err := os.ReadDir(cache); err != nil || len(files) != 0 {
+		t.Fatalf("unexpected cache %v %v", files, err)
 	}
 }

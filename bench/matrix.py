@@ -31,6 +31,8 @@ def workloads():
         ("filters", "grep -F api | grep -vF debug | grep -F ERROR | wc -l"),
         ("project", "cut -d ' ' -f 3"),
         ("frequency", COUNTS),
+        ("top10", "cut -d' ' -f3 | sort | uniq -c | sort -rn | head -n 10"),
+        ("regex", "grep -ic '^0.*error'"),
         ("external-first", "cat | grep -F ERROR | wc -l"),
         ("external-middle", "grep -F ERROR | tr a-z A-Z | grep -F API | wc -l"),
         ("external-last", "grep -F ERROR | cut -d ' ' -f 3 | head -n 9999999"),
@@ -98,27 +100,31 @@ def benchmark(root, item, env, rng):
     generate(source, kind, rows, parameter)
     flags = ["--external"] if name.startswith("external-") else []
     build = [CLI, "build", *flags, "-o", exe, pipeline]
+    # head can intentionally close the reference sort output early.
+    opts = [] if name == "top10" else ["-o", "pipefail"]
     commands = {
-        "unix": ["bash", "--noprofile", "--norc", "-o", "pipefail", "-c", pipeline],
+        "unix": ["bash", "--noprofile", "--norc", *opts, "-c", pipeline],
         "binary": [exe],
-        "cached": [CLI, *flags, pipeline],
+        "direct": [CLI, *flags, pipeline],
+        "serial": [CLI, *flags, pipeline],
     }
+    environments = {mode: env for mode in commands}
+    environments["serial"] = dict(env, GOMAXPROCS="1")
     subprocess.run(build, env=env, check=True)
     expected = verify(commands["unix"], source, env)
-    for mode in ("binary", "cached"):
-        if verify(commands[mode], source, env) != expected:
+    for mode in ("binary", "direct", "serial"):
+        if verify(commands[mode], source, environments[mode]) != expected:
             raise ValueError(f"{name}: stdout mismatch in {mode}")
 
-    samples = {mode: [] for mode in (*commands, "miss", "build")}
+    samples = {mode: [] for mode in (*commands, "build")}
     for trial in range(RUNS):
         modes = list(commands)
         rng.shuffle(modes)
         for mode in modes:
-            samples[mode].append(measure(commands[mode], source, env))
+            # GNU grep can stop at the first match with stdout on /dev/null.
+            output = subprocess.PIPE if name == "regex" else subprocess.DEVNULL
+            samples[mode].append(measure(commands[mode], source, environments[mode], output))
         if trial < 3:
-            with tempfile.TemporaryDirectory(dir=root) as cache:
-                isolated = dict(env, XDG_CACHE_HOME=cache)
-                samples["miss"].append(measure(commands["cached"], source, isolated))
             samples["build"].append(measure(build, source, env))
     medians = {mode: statistics.median(s[0] for s in values) for mode, values in samples.items()}
     print(f"{name:22}" + " ".join(f"{k} {v:.2f}" for k, v in medians.items()), flush=True)
@@ -140,8 +146,7 @@ def main():
     rng = random.Random(report["seed"])
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        env = dict(os.environ, XDG_CACHE_HOME=str(root / "cache"),
-                   GOCACHE=subprocess.check_output(["go", "env", "GOCACHE"], text=True).strip())
+        env = os.environ.copy()
         env.pop("PIPEC_MAX_KEYS", None)
         for item in workloads():
             report["cases"].append(benchmark(root, item, env, rng))

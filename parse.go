@@ -2,8 +2,8 @@ package main
 
 import (
 	"fmt"
-
 	"strings"
+	"unicode/utf8"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -87,6 +87,9 @@ func flatten(s *syntax.Stmt, cmds *[][]string) error {
 
 func parse(src string, external bool) (pipeline, error) {
 	var result pipeline
+	if !utf8.ValidString(src) {
+		return result, fmt.Errorf("expected a UTF-8 pipeline")
+	}
 
 	f, err := syntax.NewParser().Parse(strings.NewReader(src), "pipeline")
 	if err != nil {

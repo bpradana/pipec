@@ -1,16 +1,25 @@
 # pipec
 
-Run a quoted Unix pipeline in one command. pipec compiles the pipeline on first use, caches the executable, and runs it immediately. Later runs reuse the executable with fresh input.
+Run a quoted Unix pipeline directly in one process. For example, find the ten most frequent users in the third space-delimited field of a log.
 
 ```sh
-pipec 'grep -F ERROR | grep -vF debug | wc -l' < access.log
+pipec "cut -d' ' -f3 | sort | uniq -c | sort -rn | head -n 10" < access.log
 ```
 
-Use pipec for repeated batch jobs over text logs and JSON streams. The compiler targets Linux and a documented subset of Unix behavior. Check output against your existing pipeline before deploying a new job.
+pipec counts keys in a hash table, then selects the ten winners with a bounded heap. Only the winners are sorted. Equal counts use descending byte order, matching GNU `sort -rn` in the C locale.
+
+```sh
+printf 'alice\nbob\nalice\ncarol\n' | pipec 'sort | uniq -c | sort -rn | head -n 10'
+#       2 alice
+#       1 carol
+#       1 bob
+```
+
+On the [one-million-row benchmark](bench/matrix.md), this pipeline took **37.6 ms** with six Go workers and **347.7 ms** with Bash and GNU tools. The dataset has 4,096 users. For 500,000 unique keys, the full frequency listing took 968 ms with pipec versus 206 ms with Unix. Measure your own key distribution before switching.
 
 ## Install
 
-Install with Go 1.25.5 or later.
+Use Go 1.25.5 or later to install on Linux.
 
 ```sh
 go install github.com/bpradana/pipec@latest
@@ -19,95 +28,86 @@ export PATH="${bin:-$(go env GOPATH)/bin}:$PATH"
 pipec version
 ```
 
-If your Go proxy still serves a version that requires the `run` subcommand, install the tested revision with `go install github.com/bpradana/pipec@5c5f17617c4f`.
+Once installed, the CLI runs native pipelines without Go, a shell, or a pipec executable cache. If you upgraded from a version with caching, the CLI ignores existing cache entries. Only the optional `build` command invokes Go.
 
-Keep Go on PATH for compilation and cached runs. The first build may download dependencies. Compiled executables run without Go. External stages require their programs on the target machine.
+## Examples
 
-## Try it
+Quote the entire pipeline. Use the calling shell for input and output redirection.
 
 ```sh
-printf 'INFO alice\nERROR bob\nERROR bob\n' |
-  pipec "grep -F ERROR | cut -d ' ' -f 2 | sort | uniq -c"
-#       2 bob
+pipec 'grep -ic "^error"' < service.log
+pipec 'cut -f1,3 | sort -u' < users.tsv
+pipec "jq -r 'select(.level == \"ERROR\") | .user' | sort | uniq -c" < events.jsonl
+pipec explain 'sort | uniq -c | sort -rn | head -n 10'
 ```
 
-Quote the whole pipeline as one argument. Put input and output redirection in the calling shell. Inside the pipeline, single-quote delimiters, jq expressions, and URLs with special characters.
-
-### Stream JSON
-
-```sh
-printf '%s\n' '{"level":"ERROR","user":"alice"}' |
-  pipec "jq -r 'select(.level == \"ERROR\") | .user' | sort | uniq -c"
-#       1 alice
+```text
+ 1  native    hash counts + top 10 (bounded heap)
+0 internal pipe(s)
 ```
 
-A simple equality test and string projection can use a specialized selector. Other supported expressions use [gojq](https://github.com/itchyny/gojq). A JSON stage starts a new group, so it can follow a text filter or another JSON stage.
+### External tools
 
-### Keep curl or wget
+Use `--external` to allow installed executables such as curl and wget. Use `explain` to inspect which executables will run.
 
 ```sh
-pipeline="curl -fsS --max-time 30 https://api.github.com/repos/golang/go | jq -r '.full_name' | wc -l"
+pipeline="curl -fsS --max-time 30 https://api.github.com/repos/golang/go | jq -r '.full_name'"
 pipec explain --external "$pipeline"
 pipec --external "$pipeline"
 ```
 
-```text
- 1  external  "curl"
- 2  native    jq (gojq) -> count lines
-1 internal pipe(s)
-```
+External commands inherit your environment, working directory and stderr. Only run trusted pipelines. Arguments are passed directly to the program. A program can still interpret its own arguments as code. Use a trusted PATH and keep credentials out of pipeline literals.
 
-```sh
-pipec --external "wget -qO- https://api.github.com/repos/golang/go | jq -r '.full_name'"
-```
-
-The default mode rejects stages it cannot compile. With `--external`, unsupported executable names and option combinations can run as literal argument vectors. Check the plan first. External programs inherit the environment, working directory and stderr. They run only when the generated executable runs.
-
-## Commands
+### CLI
 
 | Command | Behavior |
 | --- | --- |
-| `pipec PIPELINE` | Compile if needed and run with inherited standard streams |
-| `pipec run PIPELINE` | Explicit alias for the default behavior |
-| `pipec build -o FILE PIPELINE` | Write a reusable executable to FILE |
-| `pipec explain PIPELINE` | Print execution groups and pipe count without running the pipeline |
-| `pipec emit PIPELINE` | Print formatted Go source for inspection |
-| `pipec version` | Print build and Go versions |
+| `pipec PIPELINE` | Parse, fuse and execute immediately |
+| `pipec run PIPELINE` | Explicit alias for direct execution |
+| `pipec explain PIPELINE` | List groups and internal pipes without executing |
+| `pipec build -o FILE PIPELINE` | Generate and compile a standalone executable with the plan embedded |
+| `pipec emit PIPELINE` | Inspect the Go source used by build |
+| `pipec version` | Show the CLI and Go versions |
 
-Put `--external` before the quoted pipeline, after any explicit subcommand. Use `pipec help` for examples.
-
-To save an executable for deployment, use the explicit build command.
+Pass `--external` before the quoted pipeline, after any explicit subcommand. For deployment, build once with Go on PATH. The saved binary runs the same engine as the CLI and requires any external tools named in the plan.
 
 ```sh
 pipec build -o users "jq -r '.user' | sort | uniq -c"
 ./users < events.jsonl
 ```
 
-## Compatibility
+## Supported commands
 
 | Native syntax | Behavior |
 | --- | --- |
-| `grep -F TEXT`, `grep -vF TEXT` | Match or exclude one literal pattern |
-| `cut -d DELIMITER -f N` | Select one positive field index using a single-byte delimiter |
-| `wc -l` | Count line endings |
-| `sort \| uniq -c` | Count in a hash map, then sort distinct keys by byte value |
-| `jq -r 'QUERY'`, `jq -c 'QUERY'` | Stream JSON values and produce raw strings or compact JSON |
+| `grep PATTERN`, `grep -F TEXT` | Common basic regex syntax or literal matching. Combine `-v`, `-i`, `-c` and `-F` |
+| `cut -d' ' -f2`, `cut -f1,3` | One-byte delimiter, tab by default. Fields are one-based, deduplicated and emitted in input order |
+| `wc -l` | Count newline bytes |
+| `head`, `head -n N`, `head -N` | First N records, default 10 |
+| `sort -u` | Distinct lines in byte order |
+| `sort -rn`, `sort -nr` | Descending numeric prefix, then descending bytes |
+| `sort \| uniq -c` | Count distinct lines and order by key |
+| `sort \| uniq -c \| sort -rn \| head -n N` | Count, then select the highest N frequencies |
+| `jq -r 'QUERY'`, `jq -c 'QUERY'` | Raw string or compact JSON output. Simple selectors have fast paths, other queries use [gojq](https://github.com/itchyny/gojq) |
 
-- Use LF-delimited text without NULs and compare with GNU tools under `LC_ALL=C`. Native grep treats zero matches as a successful empty stream. Set the locale yourself for external tools.
-- Use UTF-8 JSON with unique object keys. Object ordering, numbers, built-ins and error behavior can differ from system jq. Raw mode prints non-string values as compact JSON. Use an explicit executable path such as `/usr/bin/jq` with `--external` when exact system behavior matters.
-- The parser accepts up to 256 literal commands joined by pipes. Shell expansions, redirects, assignments, control flow, functions and job control are unsupported. Use an installed executable for a shell builtin. Invalid native field numbers and malformed recognized jq queries are errors.
-- A single native group runs directly. Mixed plans use one supervisor and one process per group. Kernel pipes carry data between groups. The supervisor returns the rightmost failing status, including upstream broken pipes. Program lookup failures return 127 and startup failures return 126. Output may be partial on failure.
+Use LF-delimited text without NULs. Compare native operators with GNU tools under `LC_ALL=C`. Go regular expressions use Unicode matching and case folding. Backreferences, some BRE escapes and locale rules differ. Use `--external` and a path such as `/usr/bin/grep` or `/usr/bin/jq` for exact system behavior. The parser accepts up to 256 literal commands. Shell expansions, assignments, redirects, functions and job control are outside its grammar.
 
-## Operating a job
+### Errors and JSON recovery
 
-- **Trust boundary.** Only compile trusted pipelines. An external stage can run arbitrary programs with your permissions. Use a trusted PATH and pin dependencies in your deployment environment. Pipeline literals appear in generated source, binaries and caches. Keep tokens and passwords out of them.
-- **Memory.** Long records and individual JSON values must fit in memory. Frequency counting retains distinct keys without disk spill. Set `PIPEC_MAX_KEYS=100000 ./users < events.jsonl` to fail when a new key would exceed that limit. The default is unlimited. Use process memory and time limits for large jobs.
-- **Cache.** On Linux, `run` stores executables under `$XDG_CACHE_HOME/pipec` or `~/.cache/pipec`. The directory must be private to its owner. Builds publish by atomic rename. Remove unused entries when idle. There is no automatic eviction. For deployment, prefer a prebuilt binary and check its exit status before publishing results.
-- **Performance.** [31-case benchmark](bench/matrix.md) and [methodology](bench/README.md) include both wins and regressions. Compilation can dominate short jobs. Generic gojq can cost more than system jq.
+- Native stages flush buffered output before returning an error. Treat the output as potentially partial and check the exit status before publishing it.
+- A final grep returns 1 on zero matches, including when `-c` prints zero. Upstream native filters can produce empty streams successfully. Multi-group pipelines report the rightmost failing group. Failed executable lookup returns 127 and startup failure returns 126.
+- For recovery, use one JSON value per line. After a syntax error pipec reports the error, resumes at the next physical line, and returns a failure status at the end. A query evaluation error skips the rest of that value. System jq 1.7 can stop at the first syntax error. Valid multiline input is accepted, but recovery inside malformed multiline values is best effort.
+- Use UTF-8 and unique JSON keys. Identity and simple field projections retain decimal spelling such as `1.0`. General jq expressions can differ in numeric precision, key order, available built-ins and formatting. Raw mode prints non-string results as compact JSON.
 
-## Develop
+### Parallelism and memory
 
-Install [mise](https://mise.jdx.dev/), Bash, GNU coreutils, GNU grep, jq, curl, wget and Python 3.11 or later. Race tests also need a C compiler. Review mise.toml before trusting the checkout.
+Regular files of at least 16 MiB can use multiple workers for line counts, filtered counts, frequency tables and top-N queries. Workers read disjoint newline-aligned sections and merge local counts. The worker count is capped at eight, GOMAXPROCS, and one per 8 MiB. Use `GOMAXPROCS=1` for a serial comparison. Pipes, JSON decoding, ordered streaming and key-limited counting stay serial within a group. Adjacent groups stream through pipes. Native groups run as goroutines and external tools run as child processes.
+
+Frequency queries retain distinct keys, including per-worker tables. The heap only bounds final selection. Numeric sorting buffers all rows. Long lines and individual JSON values must fit in memory. Set `PIPEC_MAX_KEYS=100000` to limit distinct keys in each aggregation group and disable parallel aggregation. The default is unlimited. Use appropriate memory and time limits.
+
+## Development
+
+Install mise, Bash, GNU coreutils, GNU grep, jq, curl, wget and Python 3.11 or later. Race tests need a C compiler. Review mise.toml before trusting the checkout.
 
 ```sh
 git clone https://github.com/bpradana/pipec.git
@@ -116,8 +116,8 @@ mise trust
 mise install
 mise run check
 mise run race
-mise run bench
+mise run fuzz
 mise run bench-full
 ```
 
-Run `mise run fmt` to apply gofmt, goimports, and lint fixes including `wsl_v5`. The CLI builds to `bin/pipec`. Tests compare stdout with real utilities and exercise HTTP downloads through a loopback server. The benchmark writes `bin/results.json`. For a quick check, use `ROWS=20000 RUNS=1 mise run bench`.
+`mise run fmt` applies gofmt, goimports and lint fixes including wsl_v5. The fuzz target compares stdout and exit status against real tools using fixed command fragments and generated inputs. See [results](bench/matrix.md), [methodology](bench/README.md) and [raw samples](bench/matrix.json).

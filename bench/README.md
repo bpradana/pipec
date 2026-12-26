@@ -4,31 +4,32 @@
 
 ## Expanded suite
 
-The 31 cases compare Bash with GNU tools, a prebuilt executable, the cached default CLI, and a first run with an empty pipec cache. They also time explicit compilation separately. The measured CLI source is [5c5f176](https://github.com/bpradana/pipec/commit/5c5f17617c4fc9168125aa1fd73d508190cbc338).
-
-Reproduce from the repository root on Linux with Python 3.11 or newer and the tools listed in the [README](../README.md).
+The 33 cases compare Bash with GNU tools, direct execution, single-core execution and an executable created by `pipec build`. The default CLI parses the pipeline on each invocation. The saved binary loads an embedded plan. Both use the same engine.
 
 ```sh
 GOMAXPROCS=6 mise run bench-full
-# Short correctness check across the same command shapes
+# Quick output check with shorter inputs
 SMOKE=1 RUNS=1 mise run bench-full
 ```
 
-Each run writes `bin/matrix.json` and `bin/matrix.md`. To rebuild the committed report without retiming, run `python3 bench/report.py bench/matrix.json`. The smoke run reduces row counts and is unsuitable for speed comparisons.
+On Linux with Python 3.11 or newer and the tools listed in the [README](../README.md), these commands write `bin/matrix.json` and `bin/matrix.md`. To rebuild the committed report without retiming, run `python3 bench/report.py bench/matrix.json`. The smoke run is unsuitable for speed comparisons.
 
-### What to use
+### Why direct execution
 
-- For repeated filtering, the first tested size where the cached CLI beat Bash was 100,000 rows. At 10,000 rows the saved binary was faster, while the cached CLI was slower. Only the sampled sizes are measured.
-- Count repeated values with the fused frequency operator. At 256 keys across 500,000 rows it took 52 ms cached versus 151 ms in Bash. With a unique key on every row it took 684 ms versus 190 ms. Prefer GNU sort and uniq for the latter case. Hash aggregation retains every key and still sorts all distinct keys.
-- Keep simple line counts in GNU wc. For one million rows, the cached CLI took 38 ms versus 21 ms for the reference command. For external stages, measure the exact pipeline. The supervisor and remaining kernel pipes can consume the savings from fusion.
-- For JSON, the specialized string selector was 2.39× faster on a cache hit. The other four JSON cases were slower than system jq. Check the selector with `pipec explain` before assuming that a query will benefit.
+Before switching the default, we compared a minimal direct runner with [the old compiler](https://github.com/bpradana/pipec/commit/87d940bd1bd30340f050c270a7c1178568ce508f) on the same one million log lines. The query was `cut -d ' ' -f 3 | sort | uniq -c`. Nine timed runs after a warm-up yielded these median wall times.
+
+| Bash | Previous saved binary | Previous cached CLI | Serial prototype |
+| ---: | ---: | ---: | ---: |
+| 349.33 ms | 95.19 ms | 98.72 ms | 98.00 ms |
+
+This experiment captured stdout for equality checks on every run. The prototype handled only the benchmark input shape. Its proximity to the previous binary justified building the full executor. Use the expanded suite for comparisons of the finished CLI across worker counts. [Historical cached measurements](https://github.com/bpradana/pipec/blob/87d940bd1bd30340f050c270a7c1178568ce508f/bench/matrix.md) are from an earlier run.
 
 ### What varies
 
 | Group | Inputs and purpose |
 | --- | --- |
 | Scale | Same four-stage pipeline, 100 through 3 million log records |
-| Text | One million rows, including plain wc, filters, projection and frequencies |
+| Text | One million rows, including plain wc, filters, projection, regex, frequencies and top ten |
 | External | One million rows with an external program first, between groups, last or throughout |
 | Match rate | 500,000 fixed-width rows, with 1%, 20%, 90% or 100% matches in each block of 100 |
 | Cardinality | 500,000 records with 1, 256, 65,536 or 500,000 distinct keys |
@@ -38,28 +39,15 @@ Each run writes `bin/matrix.json` and `bin/matrix.md`. To rebuild the committed 
 ### Protocol
 
 - Linux x86-64 sandbox on AMD EPYC 9V74, GOMAXPROCS=6, Go 1.25.5, Bash 5.2.37, GNU grep 3.11, GNU coreutils 9.7, jq 1.7, `LC_ALL=C`. These are single-host measurements with warm filesystem caches. No CPU pinning or network transfers.
-- Generate deterministic files outside the timed section. For each case, compare output length and SHA-256 of the saved binary and default CLI to Bash with pipefail. All commands must exit successfully. Timed invocations reread the same regular file on stdin and write to /dev/null. Programs may optimize output to /dev/null.
-- Run seven repetitions each of Bash, the executable, and cached CLI, shuffling their order in each round with seed 73. Wall time includes process startup. CPU samples use the change in child user and system time reported by getrusage, so concurrent stages can exceed wall time. See median absolute deviation in the full results before interpreting small differences.
-- In the first three rounds, also time the CLI with a fresh private cache and `pipec build` with a reused output path. Both share a warm Go build and module cache. The miss includes compilation, cache publication and execution. The build alone can reuse Go linker output. A fresh machine may also need to compile dependencies and download modules.
-- Break-even estimates the smallest number of invocations where one miss plus subsequent hits cost at most the same number of Bash runs, using measured medians. If hits are slower, the table reports n/a. Treat close results as inconclusive. Results do not isolate pipe copying, and exclude real network latency and terminal output.
+- Generate deterministic files outside the timed section. For each case, compare output length and SHA-256 of the saved binary and both CLI configurations to Bash. Bash uses pipefail except for top ten, where head can intentionally close its input early. All measured commands must exit successfully.
+- Reopen the input regular file on stdin and write timed stdout to /dev/null except for the regex case, which captures the count for all four modes. GNU grep can stop at the first match when writing directly to /dev/null. Programs may optimize writes to /dev/null. Each of seven rounds runs the four configurations in a shuffled order using seed 73. The single-core CLI uses GOMAXPROCS=1. The number of active workers in other runs depends on the pipeline and input size.
+- Wall time includes startup. CPU samples use the change in child user and system time reported by getrusage. CPU time can exceed wall time. Check the median absolute deviations in the full results before interpreting small differences.
+- Measure explicit builds three times after warming the Go build cache. These times are separate from all execution samples. The compiler may reuse Go linker output. A clean installation can require dependency downloads and additional compilation.
 
-## Original six-case baseline
+The smaller `mise run bench` suite compares prebuilt binaries against Bash. The [original samples](results.json) predate the direct engine.
 
-Linux x86-64 sandbox, AMD EPYC 9V74 as reported by /proc/cpuinfo, Go 1.25.5, GOMAXPROCS=6, Bash 5.2.37, GNU grep 3.11, GNU coreutils 9.7, jq 1.7. [Raw samples and exact commands](results.json).
+### Reading the results
 
-| Workload | Unix ms | Compiled ms | Unix / compiled | Build ms | Estimated runs to break even |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Filter and count | 74.80 | 48.35 | 1.55× | 103.50 | 4 |
-| Three filters and count | 165.75 | 75.92 | 2.18× | 61.20 | 1 |
-| Filter, cut, filter and count | 228.46 | 73.09 | 3.13× | 52.91 | 1 |
-| Cut and count frequencies | 358.63 | 97.92 | 3.66× | 45.70 | 1 |
-| JSON with gojq | 349.49 | 591.79 | 0.59× | 47.15 | Never at these medians |
-| JSON with specialized selector | 342.11 | 156.05 | 2.19× | 51.49 | 1 |
+The direct CLI beat Bash in 26 of 33 cases on this host. In the million-row frequency test it took 37.29 ms with six workers and 108.39 ms with one. The top-ten pipeline took 37.60 ms and 104.12 ms respectively. The single-core comparison changes GOMAXPROCS for the full runtime, including GC.
 
-Each row compares the median wall time of seven runs per implementation after checking stdout byte for byte. Each pair alternates execution order. Both read the same regular file on stdin with warm filesystem caches and send timed stdout to /dev/null. Unix includes Bash startup and concurrent pipeline execution. Compiled times include binary startup. Build times are separate medians of three builds after one warm-up with a warm Go cache. Break-even divides build cost by time saved per execution and rounds up. Cold builds may take much longer.
-
-The deterministic generator produces 1,000,000 text rows (73,533,242 bytes) or 250,000 JSON objects. There are 4,096 distinct users. Every fifth event is an error. This favors hash aggregation. High cardinality, different selectivity, scheduling and available memory can materially change results. No CPU pinning or cache eviction was used.
-
-The JSON cases differ only by redundant parentheses around the query to force the generic interpreter in one case. Both reference invocations run system jq. The two Unix medians illustrate run-to-run variation. The suite measures whole pipelines and does not isolate kernel copying costs.
-
-Reproduce from the repository root with `GOMAXPROCS=6 mise run bench`. Compare the new bin/results.json with the committed sample.
+Choose the system utilities for some inputs. The anchored case-insensitive regex took 480.74 ms here versus 79.63 ms in GNU grep. When all 500,000 keys were unique, producing the frequency listing took 967.90 ms versus 206.32 ms in Bash. The heap reduces ranking work for a short top-N list. The hash table still stores all distinct keys.

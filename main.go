@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -8,10 +9,9 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
-	"syscall"
 )
 
-const usage = `pipec compiles literal Unix pipelines into Go executables.
+const usage = `pipec runs fused Unix pipelines directly.
 
 Usage
   pipec [run] [--external] PIPELINE
@@ -25,12 +25,17 @@ Read stdin and write stdout. Quote the entire pipeline.
   pipec build -o users "jq -r '.user' | sort | uniq -c"
   pipec explain --external 'curl -fsS https://example.org | wc -l'
 
-By default, pipec compiles, caches, and runs the pipeline immediately.
+Only build requires the Go toolchain.
 --external permits executing programs from PATH. Use trusted pipelines only.
 `
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
+		var status exitStatus
+		if errors.As(err, &status) {
+			os.Exit(int(status))
+		}
+
 		fmt.Fprintln(os.Stderr, "pipec:", err)
 		os.Exit(1)
 	}
@@ -114,23 +119,27 @@ func explain(p pipeline) {
 }
 
 func executePipeline(action string, p pipeline, output string) error {
+	if action == "run" {
+		if status := executePlan(p); status != 0 {
+			return exitStatus(status)
+		}
+
+		return nil
+	}
+
 	code, err := generate(p)
 	if err != nil {
 		return err
 	}
 
-	switch action {
-	case "emit":
+	if action == "emit" {
 		_, err = os.Stdout.Write(code)
 		return err
-	case "build":
-		return build(code, output)
-	default:
-		path, err := cached(code)
-		if err != nil {
-			return err
-		}
-
-		return syscall.Exec(path, []string{path}, os.Environ())
 	}
+
+	return build(code, output)
 }
+
+type exitStatus int
+
+func (s exitStatus) Error() string { return fmt.Sprintf("exit status %d", s) }

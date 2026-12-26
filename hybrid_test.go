@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
+
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -97,58 +97,23 @@ func TestLimit(t *testing.T) {
 	execute(t, path, "a\nb\n", 1)
 }
 
-func TestCache(t *testing.T) {
-	code, err := generate(pipeline{Text: true, Stages: []plan{{Sink: "count"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cache, err := exec.Command("go", "env", "GOCACHE").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Setenv("GOCACHE", strings.TrimSpace(string(cache)))
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	// Preserve the Go build cache when testing a separate user cache.
-	path, err := cached(code)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	before, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	second, err := cached(code)
-	if err != nil || second != path {
-		t.Fatalf("cache miss: %v", err)
-	}
-
-	after, err := os.Stat(second)
-	if err != nil || !os.SameFile(before, after) {
-		t.Fatal("cache entry replaced")
-	}
-
-	if got := execute(t, path, "abc\n", 0); got != "1\n" {
-		t.Fatal(got)
-	}
-
-	if err = os.Chmod(filepath.Dir(path), 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err = cached(code); err == nil {
-		t.Fatal("accepted shared cache")
-	}
-}
-
 func TestRejectShell(t *testing.T) {
 	for _, src := range []string{"echo $(whoami)", "echo *", "echo $PATH", "sleep 1 &", "foo > out", "cat <(id)", "echo foo && id", "echo foo; id", "FOO=1 cmd"} {
 		if _, err := parse(src, true); err == nil {
 			t.Errorf("accepted %q", src)
+		}
+	}
+}
+
+func TestJSONRecovery(t *testing.T) {
+	for _, tc := range []struct{ src, input, want string }{
+		{"jq -c '.'", "1.0\nbad\n2.00\n{", "1.0\n2.00\n"},
+		{"jq -r '.id'", "{\"id\":1}\n{\n{\"id\":3}\n", "1\n3\n"},
+		{"jq -r '.id' | wc -l", "{\"id\":1}\n!\n{\"id\":3}\n", "2\n"},
+		{"jq -r '.id'", "{\"id\":1}\n42\n{\"id\":3}\n", "1\n3\n"},
+	} {
+		if got := execute(t, compile(t, tc.src), tc.input, 1); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
 		}
 	}
 }
