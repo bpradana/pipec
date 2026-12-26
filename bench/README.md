@@ -43,3 +43,7 @@ The `json-selector` and `json-interpreter` queries differ only by grouping paren
 The `keys-500000` input contains unique, ascending keys. The `keys-65536` input cycles through ascending keys. Both benefit from sorted batches. Shuffled identifiers, large values and memory pressure can change the outcome. The test suite checks shuffled-key correctness separately.
 
 The [six-case suite](run.py) compares saved binaries with Bash. Run `mise run bench` to write `bin/results.json`.
+
+## Additional comparisons
+
+`mise run bench-compare` checks identical top-ten output and times pipec, a coreutils pipeline, awk and the DuckDB CLI when installed. Set `ROWS` and `RUNS` to adjust the sample. The expanded matrix adds shuffled distinct keys, numeric sort and top-N, regex alternation and intervals, jq inequality and object projection. The committed chart and matrix describe the original benchmark run.

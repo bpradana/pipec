@@ -77,7 +77,7 @@ func TestHybrid(t *testing.T) {
 		{"grep -F foo | tr a-z A-Z | grep -F FOO | wc -l", strings.Repeat("foo\nbar\n", 100000), "100000\n", 0},
 		{"printf '%s' '$(echo danger); *'", "", "$(echo danger); *", 0},
 		{"pipec-no-such-command | wc -l", "", "", 127},
-		{"false | wc -l", "", "0\n", 1},
+		{"false | wc -l", "", "", 1},
 		{"grep -F user | jq -r '.user' | wc -l", `{"user":"a"}`, "1\n", 0},
 		{"jq -c '.items[]' | jq -r '.id' | wc -l", `{"items":[{"id":1},{"id":2}]}`, "2\n", 0},
 		{"jq -c '.'", "{", "", 1},

@@ -79,7 +79,10 @@ func generate(p pipeline) ([]byte, error) {
 
 	fmt.Fprintf(&src, `
 func main() {
- if len(os.Args)!=1 {os.Exit(2)}
+ if len(os.Args)!=1 {
+  fmt.Fprintln(os.Stderr, "This saved pipeline takes no arguments. Read from stdin and write to stdout.")
+  os.Exit(2)
+ }
  var p pipeline
  if err:=json.Unmarshal([]byte(%q), &p);err!=nil{panic(err)}
  os.Exit(executePlan(p))
@@ -93,6 +96,12 @@ func build(code []byte, output string) error {
 	out, err := filepath.Abs(output)
 	if err != nil {
 		return err
+	}
+
+	if info, err := os.Stat(filepath.Dir(out)); err != nil {
+		return err
+	} else if !info.IsDir() {
+		return fmt.Errorf("expected directory %s", filepath.Dir(out))
 	}
 
 	if info, err := os.Stat(out); err == nil && !info.Mode().IsRegular() {

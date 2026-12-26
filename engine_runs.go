@@ -228,7 +228,7 @@ func writeFrequency(out *bufio.Writer, key string, count uint64) error {
 }
 
 // Disjoint batches can stream in order without a merge or a second copy.
-func (r *frequencyRuns) write(out *bufio.Writer) error {
+func (r *frequencyRuns) write(out *bufio.Writer, unique bool) error {
 	runs := r.runs
 	for i := 1; i < len(runs); i++ {
 		prev := runs[i-1]
@@ -240,6 +240,18 @@ func (r *frequencyRuns) write(out *bufio.Writer) error {
 
 	for _, run := range runs {
 		for _, entry := range run {
+			if unique {
+				if _, err := out.WriteString(entry.key); err != nil {
+					return err
+				}
+
+				if err := out.WriteByte('\n'); err != nil {
+					return err
+				}
+
+				continue
+			}
+
 			if err := writeFrequency(out, entry.key, entry.count); err != nil {
 				return err
 			}

@@ -28,12 +28,15 @@ func TestInstalledCLI(t *testing.T) {
 		input, want string
 		status      int
 	}{
+		{"usage", []string{"--native-only", "grep '['"}, "", "", 2},
+		{"no match", []string{"grep absent"}, "line\n", "", 1},
+		{"trailing cat", []string{"grep absent | cat"}, "line\n", "", 0},
 		{"implicit", []string{"grep -F ERROR | wc -l"}, "ERROR\nINFO\n", "1\n", 0},
 		{"explicit", []string{"run", "grep -F ERROR | wc -l"}, "ERROR\nERROR\n", "2\n", 0},
 		{"json", []string{"jq -r '.name'"}, `{"name":"bob"}`, "bob\n", 0},
 		{"external", []string{"--external", "printf hello | wc -l"}, "", "0\n", 0},
-		{"failed stage", []string{"--external", "false | wc -l"}, "", "0\n", 1},
-		{"missing permission", []string{"printf hello"}, "", "", 1},
+		{"failed stage", []string{"--external", "false | wc -l"}, "", "", 1},
+		{"missing permission", []string{"--native-only", "printf hello"}, "", "", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := execute(t, cli, tc.input, tc.status, tc.args...); got != tc.want {

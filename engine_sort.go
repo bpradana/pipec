@@ -34,26 +34,6 @@ func decimal(s string) (negative bool, whole, fraction string) {
 	return negative && (whole != "" || fraction != ""), whole, fraction
 }
 
-func numericDesc(a, b string) int {
-	na, wa, fa := decimal(a)
-
-	nb, wb, fb := decimal(b)
-	if na != nb {
-		if na {
-			return 1
-		}
-
-		return -1
-	}
-
-	order := cmp.Or(cmp.Compare(len(wb), len(wa)), strings.Compare(wb, wa), strings.Compare(fb, fa))
-	if na {
-		order = -order
-	}
-
-	return cmp.Or(order, strings.Compare(b, a))
-}
-
 func (a *accumulator) finish() error {
 	switch a.Sink {
 	case "top":
@@ -61,8 +41,28 @@ func (a *accumulator) finish() error {
 	case "count":
 		_, err := fmt.Fprintln(a.out, a.count)
 		return err
-	case "numeric":
-		slices.SortFunc(a.rows, numericDesc)
+	case "numeric", "numericTop":
+		return a.writeNumbers()
+	case "uniq":
+		return a.writeGroup()
+	case "tail":
+		for i := range a.rows {
+			j := (a.count + uint64(i)) % uint64(len(a.rows))
+			if a.byteMode && a.unterminated && i == len(a.rows)-1 {
+				_, err := a.out.WriteString(a.rows[j])
+				return err
+			}
+
+			if _, err := fmt.Fprintln(a.out, a.rows[j]); err != nil {
+				return err
+			}
+		}
+	case "sort":
+		slices.Sort(a.rows)
+
+		if a.Mode == "-r" {
+			slices.Reverse(a.rows)
+		}
 
 		for _, line := range a.rows {
 			if _, err := fmt.Fprintln(a.out, line); err != nil {
@@ -72,7 +72,7 @@ func (a *accumulator) finish() error {
 	case "freq", "unique":
 		if a.runs != nil {
 			a.finishRuns()
-			return a.runs.write(a.out)
+			return a.runs.write(a.out, a.Sink == "unique")
 		}
 
 		for _, key := range slices.Sorted(maps.Keys(a.keys)) {

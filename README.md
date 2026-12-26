@@ -1,12 +1,12 @@
 # pipec
 
-**Run familiar Unix pipelines in one process.** pipec fuses filters and field extraction, splits large files across cores, and combines the results. Quote the pipeline and feed it stdin.
+**Run familiar Unix pipelines in one process.** pipec fuses filters and field extraction, splits large files across cores, and combines the results. Separate commands with `::` or quote a pipeline. Installed programs run by default. Use `--native-only` to disable external execution.
 
 ```sh
 pipec "cut -d' ' -f3 | sort | uniq -c | sort -rn | head -n 10" < access.log
 ```
 
-**One million log lines. Top 10 users. 52 ms.** The same pipeline took 400 ms in Bash with GNU tools. pipec builds a frequency table in each worker, merges the counts, and keeps just ten candidates for the final sort.
+**Earlier benchmark on one million log lines, top 10 users in 52 ms.** The same pipeline took 400 ms in Bash with GNU tools. pipec builds a frequency table in each worker, merges the counts, and keeps just ten candidates for the final sort.
 
 [![pipec vs Bash on 33 workloads. All 33 faster, 3.26× median speedup, 11.85× peak.](bench/speedup.svg)](bench/matrix.md)
 
@@ -18,7 +18,11 @@ pipec "cut -d' ' -f3 | sort | uniq -c | sort -rn | head -n 10" < access.log
 go install github.com/bpradana/pipec@latest
 ```
 
-Install on Linux with Go 1.25.5 or later. Put your Go bin directory on `PATH`. The installed CLI runs native pipelines immediately. Only the optional `build` command needs Go.
+Build from source with Go 1.26 or later on Linux or macOS. Put your Go bin directory on `PATH`. The installed CLI runs native pipelines immediately. Only the optional `build` command needs Go.
+
+The [release workflow](.github/workflows/release.yml) builds ZIP artifacts for Linux and macOS on amd64 and arm64. After extraction, make the binary executable with `chmod +x pipec`. The included installer targets `~/.local` by default and supports a custom `PREFIX`. It installs completions, the manual and a `pc` symlink if that name is free. A [Homebrew formula](Formula/pipec.rb) is available for HEAD builds.
+
+With `go install`, add `alias pc=pipec` to your interactive shell if the name is free. Use `pipec` in scripts.
 
 Try it with a few lines of sample data.
 
@@ -48,7 +52,7 @@ pipec 'cut -f1,3 | sort -u' < users.tsv
 **Find the busiest failing services** in a stream of JSON events.
 
 ```sh
-pipec "jq -r 'select(.level == \"ERROR\") | .service' | sort | uniq -c | sort -rn | head" < events.jsonl
+pipec jq -r 'select(.level == "ERROR") | .service' :: sort :: uniq -c :: sort -rn :: head < events.jsonl
 ```
 
 **Inspect the execution plan** before a large job.
@@ -57,16 +61,15 @@ pipec "jq -r 'select(.level == \"ERROR\") | .service' | sort | uniq -c | sort -r
 pipec explain "cut -d' ' -f3 | sort | uniq -c | sort -rn | head -n 10"
 ```
 
-```text
- 1  native    cut [3] -> hash counts + top 10 (bounded heap)
-0 internal pipe(s)
-```
-
-**Keep tools like curl** by enabling external programs for trusted commands.
+**Use installed programs** in trusted pipelines. Check `explain` first if you need to know which commands will run.
 
 ```sh
-pipec --external "curl -fsS --max-time 30 https://api.github.com/repos/golang/go | jq -r '.full_name'"
+pipec awk '{print $3}' :: sort :: uniq -c < access.log
+pipec --stats -i 'logs/*.log' grep ERROR :: wc -l
+pipec verify --lines 10000 'sort -u' < sample.txt
 ```
+
+`verify` runs both versions, so only use it with read-only commands. See the [command reference](docs/reference.md) for parameterized files and resource limits.
 
 **Ship a job as a binary** with its pipeline embedded.
 
@@ -77,7 +80,7 @@ pipec build -o count-errors 'grep -F ERROR | wc -l'
 
 ## Benchmarks
 
-The direct CLI finished faster than Bash in **33 of 33 cases** on one Linux x86-64 host. Speedups ranged from **1.52× to 11.85×**. The median across the 33 ratios was **3.26×**.
+In the original 33-case matrix, the direct CLI finished faster than Bash in **33 of 33 cases** on one Linux x86-64 host. Speedups ranged from **1.52× to 11.85×**. The median across the 33 ratios was **3.26×**.
 
 | Workload | Input | Bash | pipec | Speedup |
 | --- | ---: | ---: | ---: | ---: |
@@ -102,6 +105,6 @@ GOMAXPROCS=6 mise run bench-full
 
 Use pipec for batch processing logs, TSV files and JSON streams. Prefer file redirection for large files so workers can read independent sections. Streaming stdin works too.
 
-The [command reference](docs/reference.md) lists supported forms of `cat`, `tr`, `grep`, `cut`, `wc`, `sort`, `uniq`, `head` and `jq`. Keep shell expansions and redirections in the calling shell. For exact system behavior, use an explicit executable path with `--external`.
+The [command reference](docs/reference.md) lists supported forms of `cat`, `tr`, `grep`, `cut`, `wc`, `sort`, `uniq`, `head`, `tail` and `jq`. Keep shell expansions and redirections in the calling shell. For exact system behavior, use an explicit executable path to bypass native dispatch.
 
 Frequency tables and numeric sorts use memory. Set `PIPEC_MAX_KEYS` to cap distinct keys. Malformed JSON records can produce partial output and a failing exit code. See [error handling](docs/reference.md#errors-and-json-recovery) and [memory use](docs/reference.md#parallelism-and-memory).

@@ -1,100 +1,257 @@
 package main
 
 import (
+	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"charm.land/fang/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/term"
+	"github.com/spf13/cobra"
 )
 
-const usage = `pipec runs fused Unix pipelines directly.
+type options struct {
+	native, stats        bool
+	file, output, memory string
+	args, inputs         []string
+	jobs, keys, lines    int
+}
 
-Usage
-  pipec [run] [--external] PIPELINE
-  pipec build [--external] -o FILE PIPELINE
-  pipec explain [--external] PIPELINE
-  pipec emit [--external] PIPELINE
-  pipec version
+type exitStatus int
 
-Read stdin and write stdout. Quote the entire pipeline.
-  pipec 'grep -F ERROR | wc -l' < app.log
-  pipec build -o users "jq -r '.user' | sort | uniq -c"
-  pipec explain --external 'curl -fsS https://example.org | wc -l'
-
-Only build requires the Go toolchain.
---external permits executing programs from PATH. Use trusted pipelines only.
-`
+func (s exitStatus) Error() string { return fmt.Sprintf("exit status %d", s) }
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		var status exitStatus
-		if errors.As(err, &status) {
-			os.Exit(int(status))
+		var code exitStatus
+		if errors.As(err, &code) {
+			os.Exit(int(code))
 		}
 
-		fmt.Fprintln(os.Stderr, "pipec:", err)
-		os.Exit(1)
+		fmt.Fprintln(os.Stderr, style(os.Stderr, "196", "pipec:"), err)
+		os.Exit(2)
 	}
 }
 
+func style(f *os.File, color, text string) string {
+	if _, off := os.LookupEnv("NO_COLOR"); off || !term.IsTerminal(f.Fd()) {
+		return text
+	}
+
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(color)).Render(text)
+}
+
+var releaseVersion string
+
 func run(args []string) error {
+	version := "dev"
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" {
+		version = bi.Main.Version
+	}
+
+	if releaseVersion != "" {
+		version = releaseVersion
+	}
+
+	makeCmd := func(action, desc string) *cobra.Command {
+		var opts options
+
+		c := &cobra.Command{Use: action + " COMMAND [:: COMMAND]...", Short: desc, Args: cobra.ArbitraryArgs,
+			RunE: func(_ *cobra.Command, args []string) error { return opts.execute(action, args) },
+			ValidArgsFunction: func(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+				if len(args) == 0 || args[len(args)-1] == "::" {
+					return nativeNames, cobra.ShellCompDirectiveNoFileComp
+				}
+
+				return nil, cobra.ShellCompDirectiveDefault
+			}}
+		f := c.Flags()
+		f.SetInterspersed(false)
+		f.BoolVar(&opts.native, "native-only", false, "Reject stages that require installed programs")
+		f.Bool("external", false, "Allow installed programs (default)")
+		f.BoolVar(&opts.stats, "stats", false, "Report stage statistics to stderr")
+		f.StringArrayVarP(&opts.inputs, "input", "i", nil, "Input file or quoted glob (repeatable)")
+		f.StringVarP(&opts.file, "file", "f", "", "Read pipeline from a file")
+		f.StringArrayVar(&opts.args, "arg", nil, "Set a literal file parameter NAME=VALUE")
+		f.IntVar(&opts.jobs, "jobs", 0, "Go worker limit")
+		f.IntVar(&opts.keys, "max-keys", 0, "Maximum distinct keys per aggregation")
+		f.StringVar(&opts.memory, "max-memory", "", "Soft Go memory limit, e.g. 512MiB")
+
+		if action == "build" {
+			f.StringVarP(&opts.output, "output", "o", "", "Executable path (required)")
+		}
+
+		if action == "verify" {
+			f.IntVar(&opts.lines, "lines", 100000, "Number of input lines to compare")
+		}
+
+		return c
+	}
+	root := makeCmd("pipec", "Run Unix pipelines in one process")
+	root.Long = `Run a quoted pipeline or separate commands with ::. Put pipec flags first.
+Installed programs run by default. Use --native-only to disable them.`
+	root.Example = "  pipec grep ERROR :: wc -l < app.log\n  pipec explain 'sort | uniq -c'"
+	root.AddCommand(makeCmd("run", "Execute a pipeline"), makeCmd("build", "Compile a pipeline into a standalone program"), makeCmd("explain", "Show stages and resource use"), makeCmd("emit", "Print standalone Go source"), makeCmd("verify", "Compare sample output and status with system tools"))
+	root.AddCommand(&cobra.Command{Use: "version", Short: "Show version", Run: func(*cobra.Command, []string) { fmt.Println("pipec", version, runtime.Version()) }})
+	root.SetArgs(append([]string{}, args...))
+
+	return fang.Execute(context.Background(), root, fang.WithVersion(version), fang.WithErrorHandler(func(io.Writer, fang.Styles, error) {}))
+}
+
+func (o options) commands(args []string) ([][]string, error) {
+	if o.file != "" {
+		if len(args) > 0 {
+			return nil, fmt.Errorf("supply either -f or a pipeline")
+		}
+
+		data, err := os.ReadFile(o.file)
+		if err != nil {
+			return nil, err
+		}
+
+		params := map[string]string{}
+
+		for _, arg := range o.args {
+			k, v, ok := strings.Cut(arg, "=")
+			if !ok || k == "" || !utf8.ValidString(arg) {
+				return nil, fmt.Errorf("expected --arg NAME=VALUE")
+			}
+
+			params[k] = v
+		}
+
+		var src strings.Builder
+
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+
+			if strings.HasPrefix(line, "|") {
+				src.WriteByte(' ')
+			} else if src.Len() > 0 {
+				src.WriteByte('\n')
+			}
+
+			src.WriteString(line)
+		}
+
+		return parseSource(src.String(), params)
+	}
+
+	if len(o.args) > 0 {
+		return nil, fmt.Errorf("--arg requires -f")
+	}
+
 	if len(args) == 0 {
-		return fmt.Errorf("missing pipeline\n%s", usage)
+		return nil, fmt.Errorf("missing pipeline, see pipec --help")
 	}
 
-	action := "run"
+	if len(args) == 1 && args[0] != "::" {
+		return parseSource(args[0], nil)
+	}
 
-	switch args[0] {
-	case "help", "--help", "-h":
-		fmt.Print(usage)
-		return nil
-	case "version", "--version":
-		version := "dev"
-		if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" {
-			version = bi.Main.Version
+	cmds := [][]string{nil}
+
+	for _, arg := range args {
+		if !utf8.ValidString(arg) || strings.ContainsRune(arg, 0) {
+			return nil, fmt.Errorf("expected UTF-8 arguments without NUL")
 		}
 
-		fmt.Println("pipec", version, runtime.Version())
-
-		return nil
-	case "run", "build", "emit", "explain":
-		action, args = args[0], args[1:]
-	}
-
-	flags := flag.NewFlagSet(action, flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	flags.Usage = func() {}
-	external := flags.Bool("external", false, "permit external commands")
-
-	var output string
-	if action == "build" {
-		flags.StringVar(&output, "o", "", "executable path")
-	}
-
-	if err := flags.Parse(args); err != nil {
-		if err == flag.ErrHelp {
-			fmt.Print(usage)
-			return nil
+		if arg == "::" {
+			cmds = append(cmds, nil)
+		} else {
+			cmds[len(cmds)-1] = append(cmds[len(cmds)-1], arg)
 		}
-
-		return err
 	}
 
-	if flags.NArg() != 1 {
-		return fmt.Errorf("expected one quoted pipeline, see pipec help")
+	if len(cmds) > 256 {
+		return nil, fmt.Errorf("maximum 256 commands per pipeline")
 	}
 
-	if action == "build" && output == "" {
+	for i, a := range cmds {
+		if len(a) == 0 {
+			return nil, fmt.Errorf("empty stage %d", i+1)
+		}
+	}
+
+	return cmds, nil
+}
+
+func memoryBytes(s string) (int64, error) {
+	if s == "" {
+		return 0, nil
+	}
+
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+
+	n, err := strconv.ParseInt(s[:i], 10, 64)
+
+	scale := map[string]int64{"": 1, "B": 1, "K": 1024, "M": 1 << 20, "G": 1 << 30, "KIB": 1024, "MIB": 1 << 20, "GIB": 1 << 30, "KB": 1000, "MB": 1000000, "GB": 1000000000}[strings.ToUpper(s[i:])]
+	if err != nil || scale == 0 || n < 1 || n > (1<<63-1)/scale {
+		return 0, fmt.Errorf("invalid --max-memory %q", s)
+	}
+
+	return n * scale, nil
+}
+
+func (o options) execute(action string, args []string) error {
+	if action == "build" && o.output == "" {
 		return fmt.Errorf("build requires -o FILE")
 	}
 
-	p, err := parse(flags.Arg(0), *external)
+	if o.keys < 0 || o.jobs < 0 || action == "verify" && o.lines <= 0 {
+		return fmt.Errorf("invalid resource limit or line count")
+	}
+
+	cmds, err := o.commands(args)
 	if err != nil {
 		return err
+	}
+
+	p, err := planCommands(slices.Clone(cmds), !o.native)
+	if err != nil {
+		return err
+	}
+
+	p.Jobs, p.MaxKeys, p.Stats = o.jobs, o.keys, o.stats
+
+	p.Memory, err = memoryBytes(o.memory)
+	if err != nil {
+		return err
+	}
+
+	if len(o.inputs) > 0 && len(p.Inputs) > 0 {
+		return fmt.Errorf("use -i or file operands separately")
+	}
+
+	for _, path := range o.inputs {
+		if !strings.ContainsAny(path, "*?[") {
+			p.Inputs = append(p.Inputs, path)
+			continue
+		}
+
+		paths, err := filepath.Glob(path)
+		if err != nil || len(paths) == 0 {
+			return fmt.Errorf("no input matches %q", path)
+		}
+
+		p.Inputs = append(p.Inputs, paths...)
 	}
 
 	if action == "explain" {
@@ -102,24 +259,23 @@ func run(args []string) error {
 		return nil
 	}
 
-	return executePipeline(action, p, output)
-}
-
-func explain(p pipeline) {
-	for i, s := range p.Stages {
-		kind := "native"
-		if s.Args != nil {
-			kind = "external"
+	if action == "verify" {
+		if o.native {
+			return fmt.Errorf("verify requires executing reference programs, remove --native-only")
 		}
 
-		fmt.Printf("%2d  %-8s  %s\n", i+1, kind, strings.Join(s.Labels, " -> "))
+		return verify(cmds, p, o.lines)
 	}
 
-	fmt.Printf("%d internal pipe(s)\n", len(p.Stages)-1)
-}
+	if action == "pipec" || action == "run" {
+		for i, a := range cmds {
+			if !nativeName(a[0]) {
+				if _, err := exec.LookPath(a[0]); errors.Is(err, exec.ErrNotFound) {
+					return missingCommand(cmds, i)
+				}
+			}
+		}
 
-func executePipeline(action string, p pipeline, output string) error {
-	if action == "run" {
 		if status := executePlan(p); status != 0 {
 			return exitStatus(status)
 		}
@@ -128,18 +284,121 @@ func executePipeline(action string, p pipeline, output string) error {
 	}
 
 	code, err := generate(p)
+	if err == nil {
+		if action == "emit" {
+			_, err = os.Stdout.Write(code)
+		} else {
+			err = build(code, o.output)
+		}
+	}
+
 	if err != nil {
-		return err
+		fmt.Fprintln(os.Stderr, "pipec:", err)
+		return exitStatus(1)
 	}
 
-	if action == "emit" {
-		_, err = os.Stdout.Write(code)
-		return err
+	if action == "build" {
+		for _, s := range p.Stages {
+			if len(s.Args) > 0 {
+				fmt.Fprintln(os.Stderr, "Requires", s.Args[0])
+			}
+		}
 	}
 
-	return build(code, output)
+	return nil
 }
 
-type exitStatus int
+func missingCommand(cmds [][]string, i int) error {
+	var parts []string
+	for _, a := range cmds {
+		parts = append(parts, strings.Join(a, " "))
+	}
 
-func (s exitStatus) Error() string { return fmt.Sprintf("exit status %d", s) }
+	name := cmds[i][0]
+
+	start := len(strings.Join(parts[:i], " :: "))
+	if i > 0 {
+		start += 4
+	}
+
+	fmt.Fprintf(os.Stderr, "pipec: stage %d: command not found: %s\n\n  %s\n  %s%s\n", i+1, style(os.Stderr, "196", name), strings.Join(parts, " :: "), strings.Repeat(" ", start), strings.Repeat("^", len(name)))
+
+	for _, candidate := range nativeNames {
+		if len(candidate) != len(name) {
+			continue
+		}
+
+		diff := 0
+
+		for j := range candidate {
+			if name[j] != candidate[j] {
+				diff++
+			}
+		}
+
+		if diff <= 2 {
+			fmt.Fprintln(os.Stderr, "Did you mean", style(os.Stderr, "42", candidate)+"?")
+			break
+		}
+	}
+
+	return exitStatus(127)
+}
+
+func explain(p pipeline) {
+	fmt.Println(style(os.Stdout, "39", "STAGE  RUNS AS   WHAT                      NOTE"))
+
+	for i, s := range p.Stages {
+		kind, note := "native", ""
+		if s.Args != nil {
+			kind = "external"
+
+			path, err := exec.LookPath(s.Args[0])
+			if err != nil {
+				note = "not found"
+			} else {
+				note = "runs " + path
+			}
+
+			if s.CLocale {
+				note += " (LC_ALL=C)"
+			}
+		} else {
+			if s.JSON && s.MatchKey == "" && len(s.ArrayFields) == 0 && len(s.ObjectFields) == 0 && !projection.MatchString(s.Query) {
+				note = "general jq, parallel on large regular files"
+			}
+
+			switch s.Sink {
+			case "freq", "unique", "top":
+				note += " memory grows with distinct keys"
+			case "numeric", "sort":
+				note += " buffers all rows"
+			}
+
+			if slices.Contains([]string{"freq", "unique", "sort", "numeric", "top"}, s.Sink) {
+				note += " (byte order)"
+
+				for _, v := range []string{"LC_ALL", "LC_COLLATE", "LANG"} {
+					if locale := os.Getenv(v); locale != "" {
+						if locale != "C" && locale != "POSIX" {
+							note += ", shell locale " + locale
+						}
+
+						break
+					}
+				}
+			}
+		}
+
+		color := "42"
+		if kind == "external" {
+			color = "39"
+		} else if note != "" {
+			color = "214"
+		}
+
+		fmt.Printf("%5d  %s  %-25s %s\n", i+1, style(os.Stdout, color, fmt.Sprintf("%-8s", kind)), strings.Join(s.Labels, " -> "), strings.TrimSpace(note))
+	}
+
+	fmt.Printf("%d internal pipe(s)\n", len(p.Stages)-1)
+}

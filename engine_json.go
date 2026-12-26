@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/itchyny/gojq"
 	"github.com/valyala/fastjson"
@@ -17,28 +18,71 @@ import (
 
 var projection = regexp.MustCompile(`^(?:\.|(?:\.[A-Za-z_][A-Za-z_0-9]*)+)$`)
 
-// Recover at the next physical line, including data already read ahead by Decode.
-func recoverJSON(decoder *json.Decoder, stream io.Reader) (io.Reader, error) {
-	buffered, err := io.ReadAll(decoder.Buffered())
+// Reuse one replay buffer for decoder read-ahead. Nesting MultiReaders here
+// retains all prior readers on streams containing many malformed lines.
+type jsonStream struct {
+	*bufio.Reader
+	replay []byte
+}
+
+func (s *jsonStream) Read(p []byte) (int, error) {
+	if len(s.replay) == 0 {
+		return s.Reader.Read(p)
+	}
+
+	n := copy(p, s.replay)
+	s.replay = s.replay[n:]
+
+	return n, nil
+}
+
+func (s *jsonStream) recover(decoder *json.Decoder) error {
+	data, err := io.ReadAll(decoder.Buffered())
 	if err != nil {
-		return stream, err
+		return err
 	}
 
-	buffered = bytes.TrimLeft(buffered, " \t\r\n")
-	if _, rest, ok := bytes.Cut(buffered, []byte{'\n'}); ok {
-		return io.MultiReader(bytes.NewReader(rest), stream), nil
+	data = bytes.TrimLeft(data, " \t\r\n")
+	if _, rest, ok := bytes.Cut(data, []byte{'\n'}); ok {
+		s.replay = append(rest, s.replay...)
+		return nil
 	}
 
-	reader := bufio.NewReader(stream)
+	if _, rest, ok := bytes.Cut(s.replay, []byte{'\n'}); ok {
+		s.replay = rest
+		return nil
+	}
+
+	s.replay = nil
 	for {
-		_, err := reader.ReadSlice('\n')
+		_, err := s.ReadSlice('\n')
 		if err != bufio.ErrBufferFull {
-			return reader, err
+			return err
 		}
 	}
 }
 
-func (a *accumulator) readJSON(stream io.Reader) (int, error) {
+func lastField(obj *fastjson.Value, key string) *fastjson.Value {
+	var result *fastjson.Value
+
+	obj.GetObject().Visit(func(k []byte, v *fastjson.Value) {
+		if string(k) == key {
+			result = v
+		}
+	})
+
+	return result
+}
+
+func (a *accumulator) readJSON(reader *bufio.Reader) (int, error) {
+	if b, err := reader.Peek(1); err == nil && b[0] == 0xef {
+		if bom, _ := reader.Peek(3); bytes.Equal(bom, []byte{0xef, 0xbb, 0xbf}) {
+			_, _ = reader.Discard(3)
+		}
+	}
+
+	stream := &jsonStream{Reader: reader}
+
 	query, err := gojq.Parse(a.Query)
 	if err != nil {
 		return 1, err
@@ -60,41 +104,50 @@ func (a *accumulator) readJSON(stream io.Reader) (int, error) {
 		path = strings.Split(a.Query[1:], ".")
 	}
 
+	fast := len(a.ObjectFields) > 0 || direct || a.MatchKey != "" || len(a.ArrayFields) > 0
+
 	var array []byte
 
 	decoder := json.NewDecoder(stream)
+	decoder.UseNumber()
+
 	status := 0
 
 	for {
-		if err := decoder.Decode(&raw); err != nil {
+		var input any
+
+		if fast {
+			err = decoder.Decode(&raw)
+		} else {
+			err = decoder.Decode(&input)
+		}
+
+		if err != nil {
 			if err == io.EOF {
 				return status, nil
 			}
 
 			var syntax *json.SyntaxError
 			if !errors.As(err, &syntax) && err != io.ErrUnexpectedEOF {
-				return 1, err
+				return status, err
 			}
 
 			fmt.Fprintln(os.Stderr, "pipec: jq:", err)
 
 			status = 1
-
-			stream, err = recoverJSON(decoder, stream)
-			if err == io.EOF {
+			if err = stream.recover(decoder); err == io.EOF {
 				return status, nil
-			}
-
-			if err != nil {
-				return 1, err
+			} else if err != nil {
+				return status, err
 			}
 
 			decoder = json.NewDecoder(stream)
+			decoder.UseNumber()
 
 			continue
 		}
-
-		if direct || a.MatchKey != "" || len(a.ArrayFields) > 0 {
+		// Escaped strings must be decoded and emitted with consistent spelling.
+		if fast && bytes.IndexByte(raw, '\\') < 0 {
 			if obj, e := parser.ParseBytes(raw); e == nil {
 				if direct {
 					value := obj
@@ -104,44 +157,71 @@ func (a *accumulator) readJSON(stream io.Reader) (int, error) {
 							break
 						}
 
-						value = value.Get(key)
+						value = lastField(value, key)
 					}
 
 					if value != nil {
 						if a.Raw && value.Type() == fastjson.TypeString {
 							err = a.rawString(value.GetStringBytes())
 						} else {
-							err = a.consume(value.MarshalTo(nil))
+							err = a.emitJSON(value.MarshalTo(nil))
 						}
 
 						if err != nil {
-							return 1, err
+							return status, err
+						}
+
+						continue
+					}
+				} else if len(a.ObjectFields) > 0 {
+					if obj.Type() == fastjson.TypeObject {
+						array = append(array[:0], '{')
+
+						for i, name := range a.ObjectFields {
+							if i > 0 {
+								array = append(array, ',')
+							}
+
+							array = append(array, '"')
+							array = append(array, name...)
+
+							array = append(array, '"', ':')
+							if v := lastField(obj, name); v != nil {
+								array = v.MarshalTo(array)
+							} else {
+								array = append(array, "null"...)
+							}
+						}
+
+						array = append(array, '}')
+						if err := a.emitJSON(array); err != nil {
+							return status, err
 						}
 
 						continue
 					}
 				} else if len(a.ArrayFields) > 0 {
-					if obj.Type() == fastjson.TypeObject && bytes.IndexByte(raw, '\\') < 0 {
+					if obj.Type() == fastjson.TypeObject {
 						var ok bool
 
 						array, ok = projectArray(array[:0], obj, a.ArrayFields)
 						if ok {
-							if err := a.consume(array); err != nil {
-								return 1, err
+							if err := a.emitJSON(array); err != nil {
+								return status, err
 							}
 
 							continue
 						}
 					}
 				} else if obj.Type() == fastjson.TypeObject {
-					v := obj.Get(a.MatchKey)
-					if v == nil || v.Type() != fastjson.TypeString || string(v.GetStringBytes()) != a.MatchValue {
+					v := lastField(obj, a.MatchKey)
+					if (v != nil && v.Type() == fastjson.TypeString && string(v.GetStringBytes()) == a.MatchValue) == a.NotEqual {
 						continue
 					}
 
-					if val := obj.Get(a.OutputKey); val != nil && val.Type() == fastjson.TypeString {
+					if val := lastField(obj, a.OutputKey); val != nil && val.Type() == fastjson.TypeString {
 						if err := a.rawString(val.GetStringBytes()); err != nil {
-							return 1, err
+							return status, err
 						}
 
 						continue
@@ -150,48 +230,128 @@ func (a *accumulator) readJSON(stream io.Reader) (int, error) {
 			}
 		}
 
-		var input any
+		if fast {
+			d := json.NewDecoder(bytes.NewReader(raw))
+			d.UseNumber()
 
-		d := json.NewDecoder(bytes.NewReader(raw))
-		d.UseNumber()
-
-		if err := d.Decode(&input); err != nil {
-			return 1, err
+			if err := d.Decode(&input); err != nil {
+				return status, err
+			}
 		}
 
-		results := code.Run(input)
-		for {
-			value, ok := results.Next()
-			if !ok {
-				break
+		if !fast && a.workers > 1 {
+			if e := a.jsonBatch(decoder, code, input, &status); e != nil {
+				return status, e
 			}
 
-			if e, ok := value.(error); ok {
-				fmt.Fprintln(os.Stderr, "pipec: jq:", e)
+			continue
+		}
 
-				status = 1
-
-				break
-			}
-
-			if s, ok := value.(string); ok && a.Raw {
-				if err := a.rawString([]byte(s)); err != nil {
-					return 1, err
-				}
-
-				continue
-			}
-
-			data, e := gojq.Marshal(value)
-			if e != nil {
-				return 1, e
-			}
-
-			if err := a.consume(data); err != nil {
-				return 1, err
-			}
+		row := startQuery(code, input)
+		if e := a.writeQuery(row, &status); e != nil {
+			return status, e
 		}
 	}
+}
+
+// Start independent queries concurrently, then drain their iterators in
+// source order. A query can produce arbitrarily many results per input.
+type queryRow struct {
+	iter  gojq.Iter
+	first any
+	ok    bool
+}
+
+func startQuery(code *gojq.Code, input any) queryRow {
+	it := code.Run(input)
+	first, ok := it.Next()
+
+	return queryRow{it, first, ok}
+}
+
+func (a *accumulator) writeQuery(row queryRow, status *int) error {
+	for v, ok := row.first, row.ok; ok; v, ok = row.iter.Next() {
+		if err := a.jsonValue(v, status); err != nil {
+			return err
+		}
+
+		if _, failed := v.(error); failed {
+			break
+		}
+	}
+
+	return nil
+}
+
+func (a *accumulator) jsonBatch(decoder *json.Decoder, code *gojq.Code, first any, status *int) error {
+	batch := []any{first}
+
+	start := decoder.InputOffset()
+	for len(batch) < 256 && decoder.InputOffset()-start < 1<<20 {
+		var input any
+		// Decode retains stream errors. The outer loop handles recovery after
+		// the values already decoded here have been emitted.
+		if decoder.Decode(&input) != nil {
+			break
+		}
+
+		batch = append(batch, input)
+	}
+
+	rows := make([]queryRow, len(batch))
+
+	var wg sync.WaitGroup
+	for i := range min(a.workers, len(batch)) {
+		wg.Go(func() {
+			for j := i; j < len(batch); j += a.workers {
+				rows[j] = startQuery(code, batch[j])
+			}
+		})
+	}
+
+	wg.Wait()
+
+	for _, row := range rows {
+		if err := a.writeQuery(row, status); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (a *accumulator) jsonValue(value any, status *int) error {
+	if e, ok := value.(error); ok {
+		fmt.Fprintln(os.Stderr, "pipec: jq:", e)
+
+		*status = 1
+
+		return nil
+	}
+
+	if s, ok := value.(string); ok && a.Raw {
+		return a.rawString([]byte(s))
+	}
+
+	data, err := gojq.Marshal(value)
+	if err != nil {
+		return err
+	}
+
+	return a.emitJSON(data)
+}
+
+func (a *accumulator) emitJSON(data []byte) error {
+	if a.Pretty && len(data) > 0 && (data[0] == '{' || data[0] == '[') {
+		var out bytes.Buffer
+		if err := json.Indent(&out, data, "", "  "); err != nil {
+			return err
+		}
+
+		return a.rawString(out.Bytes())
+	}
+
+	return a.consume(data)
 }
 
 func (a *accumulator) rawString(b []byte) error {
@@ -215,7 +375,7 @@ func projectArray(dst []byte, obj *fastjson.Value, fields []string) ([]byte, boo
 			dst = append(dst, ',')
 		}
 
-		v := obj.Get(name)
+		v := lastField(obj, name)
 		if v == nil {
 			dst = append(dst, "null"...)
 			continue

@@ -11,7 +11,7 @@ import (
 )
 
 // Recognize only simple keys and unescaped literal strings.
-var selectField = regexp.MustCompile(`^\s*select\s*\(\s*\.([a-zA-Z_][a-zA-Z_0-9]*)\s*==\s*"([a-zA-Z0-9_ .-]*)"\s*\)\s*\|\s*\.([a-zA-Z_][a-zA-Z_0-9]*)\s*$`)
+var selectField = regexp.MustCompile(`^\s*select\s*\(\s*\.([a-zA-Z_][a-zA-Z_0-9]*)\s*([!=]=)\s*"([a-zA-Z0-9_ .-]*)"\s*\)\s*\|\s*\.([a-zA-Z_][a-zA-Z_0-9]*)\s*$`)
 
 func (p *pipeline) appendStage(stage plan) {
 	if len(stage.Labels) == 0 {
@@ -23,6 +23,8 @@ func (p *pipeline) appendStage(stage plan) {
 
 var arrayProjection = regexp.MustCompile(`^\[\s*\.[a-zA-Z_][a-zA-Z_0-9]*(?:\s*,\s*\.[a-zA-Z_][a-zA-Z_0-9]*)*\s*\]$`)
 
+var objectProjection = regexp.MustCompile(`^\{\s*[a-zA-Z_][a-zA-Z_0-9]*(?:\s*,\s*[a-zA-Z_][a-zA-Z_0-9]*)*\s*\}$`)
+
 func jsonStage(flag, query string) (plan, error) {
 	q, err := gojq.Parse(query)
 	if err != nil {
@@ -33,11 +35,22 @@ func jsonStage(flag, query string) (plan, error) {
 		return plan{}, err
 	}
 
-	stage := plan{JSON: true, Raw: flag == "-r", Query: query, Labels: []string{"jq (gojq)"}}
+	stage := plan{JSON: true, Raw: flag == "-r" || flag == "-rc", Pretty: flag == "-pretty" || flag == "-r", Query: query, Labels: []string{"jq (gojq)"}}
 	// Ignore redundant grouping only when it encloses the entire expression.
 	for q.Term != nil && q.Term.Type == gojq.TermTypeQuery && len(q.Term.SuffixList) == 0 && len(q.FuncDefs) == 0 && len(q.Imports) == 0 && q.Meta == nil {
 		q = q.Term.Query
 		query = q.String()
+	}
+
+	if objectProjection.MatchString(query) {
+		for _, field := range strings.Split(strings.Trim(query, "{}"), ",") {
+			name := strings.TrimSpace(field)
+			if !slices.Contains(stage.ObjectFields, name) {
+				stage.ObjectFields = append(stage.ObjectFields, name)
+			}
+		}
+
+		stage.Labels[0] = "jq (object projection)"
 	}
 
 	if arrayProjection.MatchString(query) {
@@ -49,7 +62,8 @@ func jsonStage(flag, query string) (plan, error) {
 	}
 
 	if m := selectField.FindStringSubmatch(query); stage.Raw && m != nil {
-		stage.MatchKey, stage.MatchValue, stage.OutputKey = m[1], m[2], m[3]
+		stage.MatchKey, stage.MatchValue, stage.OutputKey = m[1], m[3], m[4]
+		stage.NotEqual = m[2] == "!="
 		stage.Labels[0] = "jq (specialized selector)"
 	}
 
@@ -57,8 +71,34 @@ func jsonStage(flag, query string) (plan, error) {
 }
 
 func planCommands(cmds [][]string, external bool) (pipeline, error) {
+	original := make([][]string, len(cmds))
+	copy(original, cmds)
+
+	for i, a := range cmds {
+		cmds[i] = canonical(a)
+	}
+
+	var inputs []string
+
+	if len(cmds) > 0 {
+		first, files := splitFiles(cmds[0])
+		if len(files) > 0 {
+			// Only take file operands when the remaining command is native.
+			if _, err := planCommands([][]string{first}, false); err == nil && (len(files) == 1 || first[0] == "cat" || first[0] == "sort" || first[0] == "jq") {
+				cmds[0], inputs = first, files
+				if first[0] == "cat" {
+					original[0] = first
+				}
+			}
+		}
+	}
+	// A trailing cat still determines whether grep is the final command.
+	finalGrep := len(cmds) > 0 && cmds[len(cmds)-1][0] == "grep"
+
 	// Remove identity stages before matching adjacent operators.
 	if len(cmds) > 1 {
+		original = slices.DeleteFunc(original, func(args []string) bool { return slices.Equal(args, []string{"cat"}) })
+
 		cmds = slices.DeleteFunc(cmds, func(args []string) bool { return slices.Equal(args, []string{"cat"}) })
 		if len(cmds) == 0 {
 			cmds = [][]string{{"cat"}}
@@ -70,6 +110,7 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 		stage  plan
 	)
 
+	result.Inputs = inputs
 	flush := func() {
 		result.appendStage(stage)
 		stage = plan{}
@@ -82,10 +123,14 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 		switch {
 		case a[0] == "":
 			return pipeline{}, fmt.Errorf("empty command at stage %d", i+1)
-		case len(a) == 3 && a[0] == "jq" && (a[1] == "-r" || a[1] == "-c"):
+		case len(a) == 3 && a[0] == "jq" && (a[1] == "-r" || a[1] == "-c" || a[1] == "-pretty" || a[1] == "-rc"):
 			flush()
 
 			next, err := jsonStage(a[1], a[2])
+			if external && (err != nil || strings.Contains(a[2], "input_line_number") || strings.Contains(a[2], "del(") || strings.Contains(a[2], "ltrimstr(") || strings.Contains(a[2], "]?")) {
+				break
+			}
+
 			if err != nil {
 				return pipeline{}, fmt.Errorf("stage %d: %w", i+1, err)
 			}
@@ -106,7 +151,15 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 
 			continue
 		case a[0] == "grep":
+			if len(a) == 1 {
+				return pipeline{}, fmt.Errorf("stage %d: grep needs a pattern", i+1)
+			}
+
 			op, count, ok, err := grepOptions(a[1:])
+			if err != nil && external {
+				break
+			}
+
 			if err != nil {
 				return pipeline{}, fmt.Errorf("stage %d: %w", i+1, err)
 			}
@@ -115,10 +168,23 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 				break
 			}
 
+			if count {
+				op.Only, op.Number = false, false
+			}
+
+			if op.Only || op.Number {
+				flush()
+			}
+
 			stage.Ops = append(stage.Ops, op)
 			stage.Labels = append(stage.Labels, "grep")
 
-			stage.CheckMatches = i == len(cmds)-1
+			stage.CheckMatches = finalGrep && i == len(cmds)-1
+
+			if op.Only || op.Number {
+				flush()
+			}
+
 			if count {
 				stage.Sink = "count"
 				stage.Labels = append(stage.Labels, "count matches")
@@ -138,7 +204,19 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 			}
 
 			stage.Ops = append(stage.Ops, op)
-			stage.Labels = append(stage.Labels, fmt.Sprintf("cut %v", op.Fields))
+			stage.Labels = append(stage.Labels, "cut "+strings.Join(a[1:], " "))
+
+			continue
+		case a[0] == "tail":
+			n, ok := headLimit(append([]string{"head"}, a[1:]...))
+			if !ok {
+				break
+			}
+
+			stage.Sink, stage.N = "tail", n
+			stage.Labels = append(stage.Labels, fmt.Sprintf("tail %d", n))
+
+			flush()
 
 			continue
 		case isHead:
@@ -179,9 +257,35 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 			flush()
 
 			continue
-		case slices.Equal(a, []string{"sort", "-rn"}) || slices.Equal(a, []string{"sort", "-nr"}):
-			stage.Sink = "numeric"
-			stage.Labels = append(stage.Labels, "numeric sort descending")
+		case a[0] == "uniq" && (len(a) == 1 || len(a) == 2 && slices.Contains([]string{"-c", "-d", "-u"}, a[1])):
+			stage.Sink = "uniq"
+			if len(a) > 1 {
+				stage.Mode = a[1]
+			}
+
+			stage.Labels = append(stage.Labels, strings.Join(a, " "))
+
+			flush()
+
+			continue
+		case a[0] == "sort" && (len(a) == 1 || len(a) == 2 && slices.Contains([]string{"-r", "-n", "-rn", "-nr"}, a[1])):
+			stage.Sink = "sort"
+			if len(a) > 1 {
+				stage.Mode = a[1]
+			}
+
+			if strings.Contains(stage.Mode, "n") {
+				stage.Sink = "numeric"
+			}
+
+			stage.Labels = append(stage.Labels, strings.Join(a, " "))
+			if stage.Sink == "numeric" && i+1 < len(cmds) {
+				if n, ok := headLimit(cmds[i+1]); ok {
+					stage.Sink, stage.N = "numericTop", n
+					stage.Labels = append(stage.Labels, fmt.Sprintf("head %d (bounded heap)", n))
+					i++
+				}
+			}
 
 			flush()
 
@@ -189,11 +293,11 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 		}
 
 		if !external {
-			return pipeline{}, fmt.Errorf("stage %d (%q) needs --external for this command or its options", i+1, a[0])
+			return pipeline{}, fmt.Errorf("stage %d: unsupported native command or arguments %q", i+1, original[i])
 		}
 
 		flush()
-		result.appendStage(plan{Args: a, Labels: []string{strconv.Quote(a[0])}})
+		result.appendStage(plan{Args: original[i], CLocale: nativeName(a[0]), Labels: []string{strconv.Quote(a[0])}})
 	}
 
 	flush()

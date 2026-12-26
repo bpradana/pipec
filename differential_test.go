@@ -25,8 +25,10 @@ func FuzzUnix(f *testing.F) {
 	f.Add([]byte{2, 0, 0, 0}, []byte("1.0"))
 	f.Add([]byte{3, 0, 0, 0}, []byte("1.0"))
 	f.Add([]byte{0, 1, 2, 5}, []byte("a\na\nz\nz\nf\n"))
+	f.Add([]byte{0, 6, 0, 4}, []byte("a\\d\na123\n"))
+	f.Add([]byte{0, 0, 0, 9}, bytes.Repeat([]byte("aa\nbb\n"), 24000))
 	f.Fuzz(func(t *testing.T, choices, data []byte) {
-		if len(choices) < 4 || len(data) > 8192 {
+		if len(choices) < 4 || len(data) > 512<<10 {
 			return
 		}
 		// Only fixed literals enter bash. Fuzzer bytes are passed on stdin.
@@ -46,7 +48,7 @@ func FuzzUnix(f *testing.F) {
 				data = []byte(fmt.Sprintf("{\"value\":%s}\n", value))
 			}
 		default:
-			alphabet := " aAbBxyz+-01.23\t\n\n"
+			alphabet := " \\aAbBxyz+-01.23\t\n\n"
 
 			buf := bytes.Clone(data)
 			for i, c := range buf {
@@ -56,10 +58,12 @@ func FuzzUnix(f *testing.F) {
 			}
 
 			data = buf
-			prefix := pick(1, "", "grep -i a", "grep -F x", "grep -vF b", "grep '^[a-z]'", "grep -F -- -")
+			// Construct patterns only from safe, single-quoted BRE fragments.
+			pattern := pick(0, "^", "", "a") + pick(2, "[ab]", "[[:digit:]]", ".", "b", "[xyz]") + pick(3, "*", "", `\{1,2\}`, "$")
+			prefix := pick(1, "", "grep -i a", "grep -F x", "grep -vF b", "grep '^[a-z]'", "grep -F -- -", "grep '"+pattern+"'")
 			project := pick(2, "", "cut -f1,3", "cut -d' ' -f2", "cut -d' ' -f3,1", "cut -f2")
 
-			sink := pick(3, "wc -l", "grep -ic b", "sort -u", "sort -rn", "head -n 3", "sort | uniq -c | sort -rn | head -n 2", "grep -i a", "sort | uniq -c", "head -n 0")
+			sink := pick(3, "wc -l", "grep -ic b", "sort -u", "sort -rn", "head -n 3", "sort | uniq -c | sort -rn | head -n 2", "grep -i a", "sort | uniq -c", "head -n 0", "sort -u | head -n 1", "sort -rn | head -n 2", "sort | uniq -c | head -n 1")
 			for _, s := range []string{prefix, project, sink} {
 				if s != "" {
 					stages = append(stages, s)

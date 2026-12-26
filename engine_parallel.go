@@ -34,10 +34,10 @@ func boundary(f *os.File, pos, end int64) (int64, error) {
 // Only associative reductions can merge unordered chunks. Keep key-limited
 // jobs serial so the requested cap applies across the entire input.
 func (a *accumulator) readFile(f *os.File) error {
-	serial := func() error { return a.readText(bufio.NewReaderSize(f, 256<<10)) }
+	serial := func() error { return a.readText(a.reader(f)) }
 
 	ordered := a.Sink == "head" && a.N >= 65536 && !a.byteMode
-	if a.limit != 0 || !ordered && (a.Sink != "count" && a.Sink != "freq" && a.Sink != "top") {
+	if a.limit != 0 || !ordered && (a.Sink != "count" && a.Sink != "freq" && a.Sink != "unique" && a.Sink != "top") {
 		return serial()
 	}
 

@@ -10,6 +10,7 @@ import (
 // A sequence of literals separated by .* can be searched from left to right.
 // The first occurrence leaves the longest possible tail for the next literal.
 type matcher struct {
+	alternatives   [][]byte
 	fallback       *regexp.Regexp
 	parts          [][]byte
 	anchored, fold bool
@@ -21,6 +22,24 @@ func compileMatcher(pattern string) matcher {
 	expr, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
 		return fallback
+	}
+
+	for expr.Op == syntax.OpCapture {
+		expr = expr.Sub[0]
+	}
+
+	if expr.Op == syntax.OpAlternate {
+		var m matcher
+
+		for _, term := range expr.Sub {
+			if term.Op != syntax.OpLiteral || term.Flags&syntax.FoldCase != 0 {
+				return fallback
+			}
+
+			m.alternatives = append(m.alternatives, []byte(string(term.Rune)))
+		}
+
+		return m
 	}
 
 	terms := []*syntax.Regexp{expr}
@@ -71,6 +90,16 @@ func compileMatcher(pattern string) matcher {
 }
 
 func (m matcher) match(line []byte) bool {
+	if len(m.alternatives) > 0 {
+		for _, v := range m.alternatives {
+			if bytes.Contains(line, v) {
+				return true
+			}
+		}
+
+		return false
+	}
+
 	if m.fallback != nil {
 		return m.fallback.Match(line)
 	}

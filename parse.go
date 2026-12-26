@@ -46,7 +46,11 @@ func literal(parts []syntax.WordPart, quoted bool) (string, error) {
 }
 
 func flatten(s *syntax.Stmt, cmds *[][]string) error {
-	if s.Negated || s.Background || s.Coprocess || len(s.Redirs) > 0 {
+	if len(s.Redirs) > 0 {
+		return fmt.Errorf("put the redirect outside the pipeline quotes, for example pipec 'sort -u' > out.txt")
+	}
+
+	if s.Negated || s.Background || s.Coprocess {
 		return fmt.Errorf("only plain pipelines are supported")
 	}
 
@@ -86,7 +90,16 @@ func flatten(s *syntax.Stmt, cmds *[][]string) error {
 }
 
 func parse(src string, external bool) (pipeline, error) {
-	var result pipeline
+	cmds, err := parseSource(src, nil)
+	if err != nil {
+		return pipeline{}, err
+	}
+
+	return planCommands(cmds, external)
+}
+
+func parseSource(src string, params map[string]string) ([][]string, error) {
+	var result [][]string
 	if !utf8.ValidString(src) {
 		return result, fmt.Errorf("expected a UTF-8 pipeline")
 	}
@@ -100,6 +113,38 @@ func parse(src string, external bool) (pipeline, error) {
 		return result, fmt.Errorf("expected one pipeline")
 	}
 
+	if params != nil {
+		syntax.Walk(f, func(node syntax.Node) bool {
+			w, ok := node.(*syntax.Word)
+			if !ok || len(w.Parts) != 1 {
+				return true
+			}
+
+			v, ok := w.Parts[0].(*syntax.ParamExp)
+			if !ok {
+				return true
+			}
+
+			if !v.Short || v.Index != nil || v.Exp != nil {
+				return true
+			}
+
+			value, ok := params[v.Param.Value]
+			if !ok {
+				err = fmt.Errorf("missing --arg %s=VALUE", v.Param.Value)
+				return false
+			}
+
+			w.Parts[0] = &syntax.SglQuoted{Value: value}
+
+			return false
+		})
+
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	var cmds [][]string
 	if err := flatten(f.Stmts[0], &cmds); err != nil {
 		return result, err
@@ -109,5 +154,5 @@ func parse(src string, external bool) (pipeline, error) {
 		return result, fmt.Errorf("maximum 256 commands per pipeline")
 	}
 
-	return planCommands(cmds, external)
+	return cmds, nil
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"io"
 	"os"
 )
@@ -41,7 +40,7 @@ func translate(data []byte, base byte) {
 
 // A series of ASCII case conversions has the effect of its last operation.
 // Process bytes directly to preserve arbitrary records and final newlines.
-func copyTranslated(input, output *os.File, ops []operation) int {
+func copyTranslated(input *os.File, output io.Writer, ops []operation) error {
 	var err error
 	if len(ops) == 0 {
 		_, err = io.Copy(output, input)
@@ -67,10 +66,5 @@ func copyTranslated(input, output *os.File, ops []operation) int {
 		}
 	}
 
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-
-	return 0
+	return err
 }

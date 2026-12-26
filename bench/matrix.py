@@ -39,6 +39,12 @@ def workloads():
         ("external-only", "cat | tr a-z A-Z"),
     ]:
         yield label, "log", 1_000_000, pipeline
+    yield "alternation", "log", 1_000_000, r"grep -c '\(INFO\|WARN\)'"
+    yield "repeat", "log", 1_000_000, r"grep 'user[0-9]\{3\} ' | wc -l"
+    yield "unique-shuffled", "shuffled", 2_000_000, "sort -u"
+    yield "freq-shuffled", "shuffled", 2_000_000, "sort | uniq -c"
+    yield "numeric", "shuffled", 1_000_000, "sort -rn"
+    yield "numeric-top", "shuffled", 1_000_000, "sort -rn | head -n 10"
     for percent in (1, 20, 90, 100):
         yield f"match-{percent}pct", "match", 500_000, "grep -F ERROR | cut -d ' ' -f 3 | wc -l", percent
     for keys in (1, 256, 65_536, 500_000):
@@ -49,6 +55,8 @@ def workloads():
         ("selector", JSON_COUNT),
         ("interpreter", f"jq -r '({SELECT})' | sort | uniq -c"),
         ("projection", "jq -r '.user' | wc -l"),
+        ("not-equal", """jq -r 'select(.level != "ERROR") | .user' | wc -l"""),
+        ("object", "jq -c '{level,user}' | wc -l"),
         ("array", "jq -c '[.user,.level]' | wc -l"),
         ("two-jq", "jq -c '.user' | jq -r '.' | wc -l"),
     ]:
@@ -60,6 +68,12 @@ def generate(path, kind, rows, value):
         dataset(path, rows, kind == "json")
         return
     with path.open("wb") as stream:
+        if kind == "shuffled":
+            keys = list(range(rows))
+            random.Random(73).shuffle(keys)
+            for key in keys:
+                stream.write(f"{key}\n".encode())
+            return
         if kind == "line":
             record = b"x" * (value - 4) + b"END\n"
             for _ in range(rows):
@@ -101,7 +115,7 @@ def benchmark(root, item, env, rng):
     flags = ["--external"] if name.startswith("external-") else []
     build = [CLI, "build", *flags, "-o", exe, pipeline]
     # head can intentionally close the reference sort output early.
-    opts = [] if name == "top10" else ["-o", "pipefail"]
+    opts = [] if name in ("top10", "numeric-top") else ["-o", "pipefail"]
     commands = {
         "unix": ["bash", "--noprofile", "--norc", *opts, "-c", pipeline],
         "binary": [exe],
@@ -122,7 +136,7 @@ def benchmark(root, item, env, rng):
         rng.shuffle(modes)
         for mode in modes:
             # GNU grep can stop at the first match with stdout on /dev/null.
-            output = subprocess.PIPE if name == "regex" else subprocess.DEVNULL
+            output = subprocess.PIPE if name in ("regex", "alternation") else subprocess.DEVNULL
             samples[mode].append(measure(commands[mode], source, environments[mode], output))
         if trial < 3:
             samples["build"].append(measure(build, source, env))
@@ -141,6 +155,8 @@ def main():
     for command in ("go version", "bash --version", "grep --version", "sort --version", "jq --version"):
         versions[command] = subprocess.check_output(command.split(), text=True).splitlines()[0]
     report = dict(platform=platform.platform(), versions=versions, runs=RUNS, smoke=SMOKE,
+                  python=platform.python_version(), locale=os.environ["LC_ALL"],
+                  available_cpus=len(os.sched_getaffinity(0)),
                   gomaxprocs=os.getenv("GOMAXPROCS"), seed=73,
                   sample_columns=["wall_ms", "child_cpu_ms"], cases=[])
     rng = random.Random(report["seed"])

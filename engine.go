@@ -10,13 +10,31 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"regexp"
+	"runtime"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 )
 
-type pipeline struct{ Stages []plan }
+type pipeline struct {
+	Stages        []plan
+	Inputs        []string
+	Stats         bool
+	Jobs, MaxKeys int
+	Memory        int64
+}
 type plan struct {
+	ObjectFields                           []string
+	NotEqual                               bool
+	maxKeys                                int
+	failed                                 *atomic.Bool
+	stats                                  *stageStats
+	internal                               bool
+	Mode                                   string
+	Pretty, CLocale                        bool
 	ArrayFields                            []string
 	N                                      int
 	CheckMatches                           bool
@@ -27,25 +45,24 @@ type plan struct {
 	Sink                                   string
 }
 type operation struct {
-	Kind, Pattern string
-	Delim         byte
-	Fields        []int
-	Invert, Regex bool
-}
-
-func executePlan(p pipeline) int {
-	if len(p.Stages) == 1 && len(p.Stages[0].Args) == 0 {
-		return p.Stages[0].run(os.Stdin, os.Stdout)
-	}
-
-	return supervise(p.Stages)
+	Kind, Pattern      string
+	Ranges             [][2]int
+	Only, Word, Number bool
+	Delim              byte
+	Fields             []int
+	Invert, Regex      bool
 }
 
 // Native groups share the current process. A pipe at each group boundary
 // preserves backpressure and allows external tools to inherit file descriptors.
-func supervise(stages []plan) int {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+func supervise(stages []plan, input, output *os.File) int {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt, syscall.SIGTERM)
+
+	defer signal.Stop(interrupt)
 
 	commands := make([]*exec.Cmd, len(stages))
 	for i, s := range stages {
@@ -56,13 +73,17 @@ func supervise(stages []plan) int {
 				return 127
 			}
 
+			if s.CLocale {
+				cmd.Env = append(os.Environ(), "LC_ALL=C")
+			}
+
 			cmd.Stderr = os.Stderr
 			commands[i] = cmd
 		}
 	}
 
 	in, out := make([]*os.File, len(stages)), make([]*os.File, len(stages))
-	in[0], out[len(out)-1] = os.Stdin, os.Stdout
+	in[0], out[len(out)-1] = input, output
 
 	closeGroup := func(i int) {
 		if i > 0 && in[i] != nil {
@@ -90,38 +111,106 @@ func supervise(stages []plan) int {
 
 	status := make([]int, len(stages))
 
-	var wg sync.WaitGroup
+	var (
+		wg, children sync.WaitGroup
+		failed       atomic.Bool
+	)
+
 	for i, s := range stages {
+		if commands[i] != nil {
+			children.Add(1)
+		}
+
 		wg.Go(func() {
 			defer closeGroup(i)
+
+			if s.stats != nil {
+				defer s.stats.measure()()
+			}
+
+			s.failed = &failed
+			s.internal = i+1 < len(stages)
 
 			cmd := commands[i]
 			if cmd == nil {
 				status[i] = s.run(in[i], out[i])
+				if status[i] != 0 {
+					failed.Store(true)
+				}
+
 				return
 			}
 
+			defer children.Done()
+
 			cmd.Stdin, cmd.Stdout = in[i], out[i]
+			if s.stats != nil {
+				cmd.Stdout = countWriter{out[i], &s.stats.out}
+			}
+
 			if err := cmd.Start(); err != nil {
 				fmt.Fprintln(os.Stderr, err)
+
+				failed.Store(true)
 
 				status[i] = 126
 
 				return
 			}
 
-			closeGroup(i)
+			// Keep the output open until Wait reports the status. Downstream
+			// reducers must see a failure before they see EOF.
+			if i > 0 {
+				_ = in[i].Close()
+			}
 
 			if err := cmd.Wait(); err != nil {
 				status[i] = cmd.ProcessState.ExitCode()
+				if status[i] == 1 && s.internal && s.Args[0] == "grep" {
+					status[i] = 0
+					return
+				}
+
+				if status[i] == 0 && (!s.internal || !errors.Is(err, syscall.EPIPE)) {
+					fmt.Fprintln(os.Stderr, err)
+
+					status[i] = 1
+				}
+
 				if status[i] < 0 {
-					status[i] = 128 + int(cmd.ProcessState.Sys().(syscall.WaitStatus).Signal())
+					sig := cmd.ProcessState.Sys().(syscall.WaitStatus).Signal()
+					if sig == syscall.SIGPIPE && i+1 < len(stages) {
+						status[i] = 0
+						return
+					}
+
+					status[i] = 128 + int(sig)
+				}
+
+				if status[i] != 0 {
+					failed.Store(true)
 				}
 			}
 		})
 	}
 
-	wg.Wait()
+	done := make(chan struct{})
+
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case sig := <-interrupt:
+		// Native workers may be blocked on stdin or sorting. Both entry
+		// points exit the process on return, so only reap child processes.
+		cancel()
+		children.Wait()
+
+		return 128 + int(sig.(syscall.Signal))
+	case <-done:
+	}
 
 	for i := len(status) - 1; i >= 0; i-- {
 		if status[i] != 0 {
@@ -133,25 +222,38 @@ func supervise(stages []plan) int {
 }
 
 type accumulator struct {
-	runs *frequencyRuns
+	workers int
+	runs    *frequencyRuns
 	plan
-	out          *bufio.Writer
-	count        uint64
-	keys         map[string]uint64
-	limit        int
-	patterns     []matcher
-	buffers      [][]byte
-	rows         []string
-	emitted      bool
-	unterminated bool
-	byteMode     bool
+	out                *bufio.Writer
+	count              uint64
+	keys               map[string]uint64
+	limit              int
+	patterns           []matcher
+	buffers            [][]byte
+	rows               []string
+	numbers            numberHeap
+	last               string
+	groupCount, lineNo uint64
+	emitted            bool
+	unterminated       bool
+	byteMode           bool
 }
 
 func (s plan) run(input *os.File, output *os.File) (status int) {
-	a := accumulator{plan: s, out: bufio.NewWriterSize(output, 128<<10)}
+	var dest io.Writer = output
+	if s.stats != nil {
+		dest = countWriter{output, &s.stats.out}
+	}
+
+	a := accumulator{plan: s, out: bufio.NewWriterSize(dest, 128<<10)}
+
+	internalClose := func(err error) bool {
+		return s.internal && errors.Is(err, syscall.EPIPE)
+	}
 
 	defer func() {
-		if err := a.out.Flush(); err != nil {
+		if err := a.out.Flush(); err != nil && !internalClose(err) && status == 0 {
 			fmt.Fprintln(os.Stderr, err)
 
 			status = 1
@@ -162,6 +264,8 @@ func (s plan) run(input *os.File, output *os.File) (status int) {
 		return 0
 	}
 
+	a.numbers.reverse = strings.Contains(s.Mode, "r")
+
 	a.byteMode = !s.JSON
 	for _, op := range s.Ops {
 		if op.Kind != "tr" {
@@ -171,7 +275,12 @@ func (s plan) run(input *os.File, output *os.File) (status int) {
 	}
 
 	if a.byteMode && s.Sink == "" {
-		return copyTranslated(input, output, s.Ops)
+		if err := copyTranslated(input, dest, s.Ops); err != nil && !internalClose(err) {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+
+		return 0
 	}
 
 	a.patterns = make([]matcher, len(s.Ops))
@@ -179,14 +288,22 @@ func (s plan) run(input *os.File, output *os.File) (status int) {
 	a.buffers = make([][]byte, len(s.Ops))
 	for i, op := range s.Ops {
 		if op.Regex {
-			a.patterns[i] = compileMatcher(op.Pattern)
+			if op.Only || op.Word {
+				re := regexp.MustCompile(op.Pattern)
+				re.Longest()
+				a.patterns[i] = matcher{fallback: re}
+			} else {
+				a.patterns[i] = compileMatcher(op.Pattern)
+			}
 		}
 	}
 
 	if s.Sink == "top" || s.Sink == "freq" || s.Sink == "unique" {
 		a.keys = make(map[string]uint64)
 
-		if setting := os.Getenv("PIPEC_MAX_KEYS"); setting != "" {
+		if setting := os.Getenv("PIPEC_MAX_KEYS"); s.maxKeys > 0 {
+			a.limit = s.maxKeys
+		} else if setting != "" {
 			n, err := strconv.Atoi(setting)
 			if err != nil || n < 1 {
 				fmt.Fprintln(os.Stderr, "PIPEC_MAX_KEYS must be positive")
@@ -197,13 +314,18 @@ func (s plan) run(input *os.File, output *os.File) (status int) {
 		}
 	}
 
-	if s.Sink == "freq" && a.limit == 0 {
+	if (s.Sink == "freq" || s.Sink == "unique") && a.limit == 0 {
 		a.runs = new(frequencyRuns)
 	}
 
 	var err error
+
 	if s.JSON {
-		status, err = a.readJSON(bufio.NewReaderSize(input, 256<<10))
+		if st, e := input.Stat(); e == nil && st.Mode().IsRegular() && st.Size() > 1<<20 && s.Sink != "head" {
+			a.workers = min(8, runtime.GOMAXPROCS(0))
+		}
+
+		status, err = a.readJSON(a.reader(input))
 	} else {
 		err = a.readFile(input)
 	}
@@ -212,8 +334,12 @@ func (s plan) run(input *os.File, output *os.File) (status int) {
 		err = nil
 	}
 
-	if err == nil {
+	if err == nil && (s.failed == nil || !s.failed.Load()) {
 		err = a.finish()
+	}
+
+	if internalClose(err) {
+		return status
 	}
 
 	if err != nil {
@@ -272,7 +398,7 @@ func (a *accumulator) readText(in *bufio.Reader) error {
 			line = line[:len(line)-1]
 		}
 
-		a.unterminated = err == io.EOF && a.byteMode && a.Sink == "head"
+		a.unterminated = err == io.EOF && a.byteMode && (a.Sink == "head" || a.Sink == "tail")
 		if e := a.consume(line); e != nil {
 			return e
 		}
@@ -350,7 +476,12 @@ func (a *accumulator) consume(line []byte) error {
 		}
 
 		if op.Kind == "cut" {
-			if len(op.Fields) == 1 {
+			if len(op.Ranges) > 0 {
+				if bytes.IndexByte(line, op.Delim) >= 0 {
+					a.buffers[i] = rangeFields(line, op, a.buffers[i][:0])
+					line = a.buffers[i]
+				}
+			} else if len(op.Fields) == 1 {
 				line = field(line, op.Delim, op.Fields[0])
 			} else {
 				// Do not retain views into the input buffer or alias the next projection.
@@ -365,22 +496,85 @@ func (a *accumulator) consume(line []byte) error {
 			continue
 		}
 
-		var match bool
-		if op.Regex {
+		var (
+			match bool
+			hits  [][2]int
+		)
+		if op.Word || op.Only {
+			hits = wordMatches(a.patterns[i].fallback, line, op.Word)
+			match = len(hits) > 0
+		} else if op.Regex {
 			match = a.patterns[i].match(line)
 		} else {
 			match = bytes.Contains(line, []byte(op.Pattern))
 		}
 
+		if op.Number {
+			a.lineNo++
+		}
+
 		if match == op.Invert {
 			return nil
+		}
+
+		if op.Only {
+			a.emitted = true
+
+			if !op.Invert {
+				for _, hit := range hits {
+					if hit[0] != hit[1] {
+						if op.Number {
+							if _, err := fmt.Fprintf(a.out, "%d:", a.lineNo); err != nil {
+								return err
+							}
+						}
+
+						if _, err := fmt.Fprintf(a.out, "%s\n", line[hit[0]:hit[1]]); err != nil {
+							return err
+						}
+					}
+				}
+			}
+
+			return nil
+		}
+
+		if op.Number {
+			if _, err := fmt.Fprintf(a.out, "%d:", a.lineNo); err != nil {
+				return err
+			}
 		}
 	}
 
 	a.emitted = true
 	switch a.Sink {
-	case "numeric":
+	case "numeric", "numericTop":
+		a.addNumber(line)
+	case "sort":
 		a.rows = append(a.rows, string(line))
+	case "tail":
+		if a.N == 0 {
+			return nil
+		}
+
+		if len(a.rows) < a.N {
+			a.rows = append(a.rows, string(line))
+		} else {
+			a.rows[a.count%uint64(a.N)] = string(line)
+		}
+
+		a.count++
+	case "uniq":
+		if a.groupCount == 0 || a.last != string(line) {
+			if err := a.writeGroup(); err != nil {
+				return err
+			}
+
+			a.last = string(line)
+			a.groupCount = 0
+		}
+
+		a.groupCount++
 	case "count":
 		a.count++
 	case "top", "freq", "unique":
@@ -414,4 +608,24 @@ func (a *accumulator) consume(line []byte) error {
 	}
 
 	return nil
+}
+
+// Publish complete records before refilling the input buffer on a live stream.
+type flushReader struct {
+	io.Reader
+	out *bufio.Writer
+}
+
+func (r flushReader) Read(p []byte) (int, error) {
+	if r.out.Buffered() > 0 {
+		if err := r.out.Flush(); err != nil {
+			return 0, err
+		}
+	}
+
+	return r.Reader.Read(p)
+}
+
+func (a *accumulator) reader(input io.Reader) *bufio.Reader {
+	return bufio.NewReaderSize(flushReader{input, a.out}, 256<<10)
 }
