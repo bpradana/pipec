@@ -26,6 +26,8 @@ func FuzzUnix(f *testing.F) {
 	f.Add([]byte{2, 0, 0, 0}, []byte("1.0"))
 	f.Add([]byte{3, 0, 0, 0}, []byte("1.0"))
 	f.Add([]byte{0, 1, 2, 5}, []byte("a\na\nz\nz\nf\n"))
+	f.Add([]byte{0, 0, 0, 12, 0}, []byte("a\na\nb\n"))
+	f.Add([]byte{0, 0, 0, 5, 1}, []byte("a\na\nb\nc\n"))
 	f.Add([]byte{0, 6, 0, 4}, []byte("a\\d\na123\n"))
 	f.Add([]byte{0, 0, 0, 9}, bytes.Repeat([]byte("aa\nbb\n"), 24000))
 	f.Fuzz(func(t *testing.T, choices, data []byte) {
@@ -64,7 +66,11 @@ func FuzzUnix(f *testing.F) {
 			prefix := pick(1, "", "grep -i a", "grep -F x", "grep -vF b", "grep '^[a-z]'", "grep -F -- -", "grep '"+pattern+"'")
 			project := pick(2, "", "cut -f1,3", "cut -d' ' -f2", "cut -d' ' -f3,1", "cut -f2")
 
-			sink := pick(3, "wc -l", "grep -ic b", "sort -u", "sort -rn", "head -n 3", "sort | uniq -c | sort -rn | head -n 2", "grep -i a", "sort | uniq -c", "head -n 0", "sort -u | head -n 1", "sort -rn | head -n 2", "sort | uniq -c | head -n 1")
+			sink := pick(3, "wc -l", "grep -ic b", "sort -u", "sort -rn", "head -n 3", "sort | uniq -c | sort -rn | head -n 2", "grep -i a", "sort | uniq -c", "head -n 0", "sort -u | head -n 1", "sort -rn | head -n 2", "sort | uniq -c | head -n 1", "sort | uniq -c | sort -rn", "sort -k2,2 | head -5", "sort -k2,2n -k1,1r | head -3")
+			if len(choices) > 4 && strings.Contains(sink, "uniq -c | sort -rn") {
+				sink += " | " + pick(4, "awk '{print $2}'", "wc -l", "grep -F a", "cut -c1-4", "head -1 | wc -l")
+			}
+
 			for _, s := range []string{prefix, project, sink} {
 				if s != "" {
 					stages = append(stages, s)
@@ -133,7 +139,7 @@ func FuzzCompatibility(f *testing.F) {
 		f.Fatalf("%v %s", err, out)
 	}
 
-	for i := range 10 {
+	for i := range 12 {
 		f.Add(byte(i), []byte("color\ncolour\na\nab\n\\\""))
 	}
 
@@ -145,17 +151,23 @@ func FuzzCompatibility(f *testing.F) {
 		args := []string{"grep", "-E"}
 		native := true
 
-		switch k := kind % 10; k {
-		case 0, 1, 2, 3, 4, 5, 9:
+		switch k := kind % 12; k {
+		case 0, 1, 2, 3, 4, 5, 9, 10, 11:
 			pattern := []string{"colou{,1}r", "^ab+?$", "a{1,2}?", "a**", "[?+*]+", "^(ab|a){1,2}$"}[k%6]
-			if k == 9 {
-				atom := []string{"a", "(a|b)", "[[:digit:]]", "[a-z]"}[kind/10%4]
+			switch k {
+			case 10:
+				pattern = "b{,}"
+			case 11:
+				args[1] = "-wE"
+				pattern = "^.?"
+			case 9:
+				atom := []string{"a", "(a|b)", "[[:digit:]]", "[a-z]"}[kind/12%4]
 				repeat := []string{"?", "+", "{1,3}", "*", "{,2}", "+?", "{1,2}?"}[len(data)%7]
 				pattern = "^" + atom + repeat + "$"
 			}
 
 			args = append(args, pattern)
-			native = k == 4 || k == 5 || k == 9 && len(data)%7 < 4
+			native = k == 11 || k == 4 || k == 5 || k == 9 && len(data)%7 < 4
 
 			for i, c := range data {
 				if c >= 128 || c == 0 {

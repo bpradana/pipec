@@ -11,6 +11,11 @@ var nativeNames = []string{"gzip", "zcat", "sed", "awk", "cat", "cut", "grep", "
 
 func nativeName(name string) bool { return slices.Contains(nativeNames, name) }
 
+// awk and sed scripts can depend on the caller's character encoding.
+func useCLocale(name string) bool {
+	return name != "awk" && name != "sed" && nativeName(name)
+}
+
 // Normalize only recognized combinations. Preserve the original argv for fallback.
 func canonical(a []string) []string {
 	name := a[0]

@@ -76,7 +76,7 @@ STAGE  RUNS AS   WHAT                      NOTE
 $ pipec explain grep ERROR :: awk '{print $2, $3}' :: head -5
 STAGE  RUNS AS   WHAT                      NOTE
     1  native    grep
-    2  external  "awk"                     unsupported arguments, runs /usr/bin/awk (LC_ALL=C)
+    2  external  "awk"                     unsupported arguments, runs /usr/bin/awk
     3  native    head 5
 2 internal pipe(s)
 ```

@@ -349,11 +349,10 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 			} else {
 				stage.Sink = "freq"
 				stage.Labels = append(stage.Labels, "hash counts + sort keys")
+				i++
 			}
 
 			flush()
-
-			i++
 
 			continue
 		case slices.Equal(a, []string{"sort", "-u"}):
@@ -425,6 +424,14 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 			stage.Sink, stage.SortKeys, stage.Separator, stage.Mode = keyed.Sink, keyed.SortKeys, keyed.Separator, keyed.Mode
 			stage.Labels = append(stage.Labels, "sort by field")
 
+			if i+1 < len(cmds) {
+				if n, ok := headLimit(cmds[i+1]); ok {
+					stage.Sink, stage.N = "keyTop", n
+					stage.Labels = append(stage.Labels, fmt.Sprintf("head %d (bounded heap)", n))
+					i++
+				}
+			}
+
 			flush()
 
 			continue
@@ -435,7 +442,7 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 		}
 
 		flush()
-		result.appendStage(plan{Reason: reason, Args: original[i], CLocale: nativeName(a[0]), Labels: []string{strconv.Quote(a[0])}})
+		result.appendStage(plan{Reason: reason, Args: original[i], CLocale: useCLocale(a[0]), Labels: []string{strconv.Quote(a[0])}})
 	}
 
 	flush()

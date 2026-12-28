@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -18,6 +19,17 @@ func TestAddedForms(t *testing.T) {
 
 	for _, tc := range []struct{ src, input, want string }{
 		{"sort -t, -k2,2n -k1,1r", "a,10\nb,2\nc,02\nd,2", "d,2\nc,02\nb,2\na,10\n"},
+		{"sort | uniq -c | sort -rn | awk '{print $2}'", "b\na\na\n", "a\nb\n"},
+		{"sort | uniq -c | sort -nr | head -n 2 | wc -l", "b\na\na\nc\n", "2\n"},
+		{"sort | uniq -c | sort -rn | head -1 | cut -c9- | grep -F a", "b\na\na\n", "a\n"},
+		{"grep -wE '^.?'", "ab\n b\n1!\n\n!a\n", " b\n1!\n\n!a\n"},
+		{"grep -wE 'a.|a'", "a.b\nabx\n", "a.b\n"},
+		{"sort -t, -k2,2n -k1,1r | head -2", "a,10\nb,2\nc,02\nd,2", "d,2\nc,02\n"},
+		{"sort -k2,2n | head -n 2 | awk '{print $1}'", "x 10\ny 2\nz -3", "z\ny\n"},
+		{"sort -k2,2r | head -1", "z x\na x\na a", "a x\n"},
+		{"sort -r -k2,2 | head -1", "z x\na x\na a", "z x\n"},
+		{"sort -k2,2 | head -0 | wc -l", "x 1\ny 2", "0\n"},
+		{"sort -k2,2 | head -5", "z b\na a\nmissing", "missing\na a\nz b\n"},
 		{"sort -k2,2n", "x 10\ny 2\nz -3", "z -3\ny 2\nx 10\n"},
 		{"awk '{print $2}'", " a\tx  c\nblank\n", "x\n\n"},
 		{"cut -s -d, -f2 | wc -l", "a,b\nblank\n", "1\n"},
@@ -35,6 +47,36 @@ func TestAddedForms(t *testing.T) {
 			t.Errorf("%s: got %q want %q", tc.src, got, tc.want)
 		}
 	}
+
+	ranking := "sort | uniq -c | sort -rn"
+	if got := execute(t, cli, "a\na\nb\n", 1, "--native-only", ranking+" | head -1 | grep -F missing"); got != "" {
+		t.Fatalf("unexpected grep output %q", got)
+	}
+
+	if got := execute(t, cli, "a\na\nb\n", 0, ranking+" | awk '{print $2, $1}'"); got != "a 2\nb 1\n" {
+		t.Fatalf("external stage after ranking: %q", got)
+	}
+
+	t.Run("fallback locale", func(t *testing.T) {
+		locale := "C.UTF-8"
+		if runtime.GOOS == "darwin" {
+			locale = "en_US.UTF-8"
+		}
+
+		t.Setenv("LC_ALL", locale)
+
+		if got := execute(t, cli, "café\n", 0, "sed", "s/./X/g"); got != "XXXX\n" {
+			t.Fatalf("sed: %q", got)
+		}
+
+		if got := execute(t, cli, "x\n", 0, "awk", `{print ENVIRON["LC_ALL"]}`); got != locale+"\n" {
+			t.Fatalf("awk: %q", got)
+		}
+
+		if got := execute(t, cli, "café\n", 0, "verify", "sed", "s/./X/g"); !strings.Contains(got, "Results match") {
+			t.Fatal(got)
+		}
+	})
 
 	var buf bytes.Buffer
 
@@ -72,7 +114,7 @@ func TestAddedForms(t *testing.T) {
 		t.Fatal(got)
 	}
 
-	for _, pattern := range []string{"ab+?", "a{,1}", "a{1,2}*", "b**"} {
+	for _, pattern := range []string{"ab+?", "b{,}", "a{,1}", "a{1,2}*", "b**"} {
 		if _, err := parse("grep -E '"+pattern+"'", false); err == nil {
 			t.Fatal(pattern)
 		}

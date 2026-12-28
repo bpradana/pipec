@@ -78,7 +78,7 @@ func verify(cmds [][]string, p pipeline, limit int) error {
 			}
 		}
 
-		ref.Stages = append(ref.Stages, plan{Args: a, CLocale: nativeName(a[0])})
+		ref.Stages = append(ref.Stages, plan{Args: a, CLocale: useCLocale(a[0])})
 	}
 
 	var (

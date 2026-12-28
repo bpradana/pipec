@@ -399,7 +399,7 @@ func explain(p pipeline) {
 			switch s.Sink {
 			case "freq", "unique", "top":
 				note += " memory grows with distinct keys"
-			case "numeric", "sort":
+			case "numeric", "sort", "keysort":
 				note += " buffers all rows"
 			}
 

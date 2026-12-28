@@ -49,6 +49,16 @@ go test -run '^$' -fuzz '^FuzzProjection$' -fuzztime=30s
 | `FuzzFlatFields` | String scanning against Go’s JSON decoder |
 | `FuzzProjection` | Accepted rows against the streaming JSON implementation |
 
+## Field sort benchmarks
+
+Compare `sort -k3,3` with and without `head -5` on a million generated log lines. Both cases read a regular file and write to the null device.
+
+```sh
+mkdir -p bin
+GOMAXPROCS=6 go test -run '^$' -bench '^BenchmarkKeySort$' -benchmem -cpuprofile bin/keys.cpu -o bin/keys.test
+go tool pprof -top bin/keys.test bin/keys.cpu
+```
+
 ## Projection checks
 
 The full suite checks ordered replay, malformed input recovery and compiled projections. To inspect CPU time and allocation volume, run

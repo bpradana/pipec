@@ -118,7 +118,7 @@ A quoted pipeline accepts literal commands and arguments. Keep assignments, expa
 | `uniq` | `uniq -c` | Adjacent runs, `-c`, `-d`, `-u` |
 | `wc` | `wc -l` | `-l` or `--lines`, `-w`, `-c` and combined short flags |
 
-For simple matches, `grep` also accepts one leading `-q`, `-m N`, `-A N`, `-B N` or `-C N`. Regexes use Go’s Unicode matching. Backreferences, directional word boundaries, collating classes and some extended regexes need system grep.
+For simple matches, `grep` also accepts one leading `-q`, `-m N`, `-A N`, `-B N` or `-C N`. Regexes use Go’s Unicode matching. Backreferences, directional word boundaries, collating classes and extended intervals with no lower bound (including `{,}`) need system grep. Combining `-w` and `-o` on a nonliteral regex can also require system grep.
 
 Use LF-delimited text without NUL bytes. See [GNU and jq compatibility](guide.md#compatibility) for known differences.
 
@@ -132,7 +132,7 @@ For example, pipec can extract one field with `awk`. Asking for two fields sends
 $ pipec explain grep ERROR :: awk '{print $2, $3}' :: head -5
 STAGE  RUNS AS   WHAT                      NOTE
     1  native    grep
-    2  external  "awk"                     unsupported arguments, runs /usr/bin/awk (LC_ALL=C)
+    2  external  "awk"                     unsupported arguments, runs /usr/bin/awk
     3  native    head 5
 2 internal pipe(s)
 ```
@@ -145,7 +145,7 @@ The path depends on your machine. If the note says `not found`, check your `PATH
 | `--warn-external` | Also write a message to stderr each time an external stage starts |
 | `--native-only` | Reject a pipeline that requires an installed program |
 
-External programs inherit the working directory, environment and stderr. Fallbacks for native command names use `LC_ALL=C`. An explicit path such as `/usr/bin/grep` forces the installed program and preserves the original locale. Use a trusted `PATH`. Programs can interpret arguments as code. Native commands can still read files and consume resources.
+External programs inherit the working directory, environment and stderr. Installed `awk` and `sed` inherit your locale, so character operations follow your encoding. Other fallbacks for native command names use `LC_ALL=C`. An explicit path such as `/usr/bin/grep` forces the installed program and preserves the original locale. Use a trusted `PATH`. Programs can interpret arguments as code. Native commands can still read files and consume resources.
 
 ### Verify a pipeline
 

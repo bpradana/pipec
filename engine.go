@@ -251,6 +251,7 @@ type accumulator struct {
 	buffers            [][]byte
 	rows               []string
 	numbers            numberHeap
+	keyed              keyHeap
 	last               string
 	groupCount, lineNo uint64
 	emitted            bool
@@ -638,7 +639,9 @@ func (a *accumulator) consume(line []byte) error {
 	switch a.Sink {
 	case "numeric", "numericTop", "lexTop":
 		a.addNumber(line)
-	case "sort", "keysort":
+	case "keysort", "keyTop":
+		a.addKeyed(line)
+	case "sort":
 		a.rows = append(a.rows, string(line))
 	case "tail":
 		if a.N == 0 {

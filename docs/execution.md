@@ -24,7 +24,9 @@ If a record needs the general decoder, pipec discards speculative results and re
 
 ## Ordering and counting
 
-Ordinary and numeric sorts followed by `head` or `tail` use a bounded heap. For limits up to 4,096, pipec can use one worker per MiB up to `GOMAXPROCS`. A final line count can skip ordering and trailing field projections. The count still includes a partial last record when `cut` or `sort` would have added its terminating newline.
+Ordinary and numeric sorts followed by `head` or `tail` use a bounded heap. Field sorts such as `sort -k3,3 | head -5` also use a bounded heap with `head`. Workers compare the primary field before copying a candidate. Ties use the remaining keys and then the whole line. A full field sort caches the parsed keys for every row, trading memory for fewer field scans.
+
+For limits up to 4,096, pipec can use one worker per MiB up to `GOMAXPROCS`. A final line count can skip ordering and trailing field projections. The count still includes a partial last record when `cut` or `sort` would have added its terminating newline.
 
 A frequency ranking (`sort | uniq -c | sort -rn`, optionally followed by
 `head`) can count directly into an array of 65,536 counters per worker.

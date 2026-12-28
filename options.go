@@ -190,7 +190,7 @@ func bracket(s string) (string, string, error) {
 }
 
 // GNU ERE repetition can be a literal or a lazy quantifier in Go.
-var ereInterval = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^\{([0-9]+(,[0-9]*)?|,[0-9]+)\}`) })
+var ereInterval = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^\{([0-9]+(,[0-9]*)?|,[0-9]*)\}`) })
 
 func checkERE(s string) error {
 	previous := false
@@ -233,6 +233,12 @@ func checkERE(s string) error {
 
 	return nil
 }
+
+// For alternatives made of word characters, no shorter match can end at
+// a word boundary inside the longest match. Keep native -wo extraction.
+var wordAlternatives = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^\w+(\|\w+)*$`)
+})
 
 func grepOptions(args []string) (operation, bool, bool, error) {
 	op := operation{Kind: "grep"}
@@ -289,6 +295,19 @@ func grepOptions(args []string) (operation, bool, bool, error) {
 			if err != nil {
 				return op, false, false, err
 			}
+		}
+
+		// A longer match may fail the word boundary where a shorter one
+		// succeeds. Check both boundaries during matching, before RE2
+		// commits to a span. Extracting only the match needs system grep
+		// for regexes because the wrapper consumes adjacent separators.
+		if op.Word && !fixed && regexp.QuoteMeta(pattern) != pattern && !wordAlternatives().MatchString(pattern) {
+			if op.Only && !strings.Contains(flags, "c") {
+				return op, false, false, nil
+			}
+
+			pattern = `(?:^|[^[:alnum:]_])(?:` + pattern + `)(?:$|[^[:alnum:]_])`
+			op.Word = false
 		}
 
 		if fold {

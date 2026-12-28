@@ -52,7 +52,7 @@ func (a *accumulator) readFile(f *os.File) error {
 		}
 	}
 
-	bounded := (a.Sink == "numericTop" || a.Sink == "lexTop") && a.N <= 4096
+	bounded := (a.Sink == "numericTop" || a.Sink == "lexTop" || a.Sink == "keyTop") && a.N <= 4096
 
 	reducible := bounded || a.Sink == "count" || a.Sink == "freq" || a.Sink == "unique" || a.Sink == "top"
 	if a.limit != 0 || !packable && !ordered && !reducible {
@@ -206,6 +206,10 @@ func (a *accumulator) readFile(f *os.File) error {
 		a.count += part.count
 		for _, row := range part.numbers.rows {
 			a.offerNumber(row)
+		}
+
+		for _, row := range part.keyed.rows {
+			a.offerKeyed(row)
 		}
 
 		if part.runs != nil {

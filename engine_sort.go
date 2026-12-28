@@ -78,14 +78,22 @@ func (a *accumulator) finish() error {
 				return err
 			}
 		}
-	case "sort", "keysort":
-		if a.Sink == "keysort" {
-			slices.SortFunc(a.rows, a.compareKeys)
-		} else {
-			slices.Sort(a.rows)
-		}
+	case "keysort", "keyTop":
+		slices.SortFunc(a.keyed.rows, a.compareKeys)
 
-		if a.Sink == "sort" && a.Mode == "-r" {
+		for _, row := range a.keyed.rows {
+			if _, err := a.out.WriteString(row.text); err != nil {
+				return err
+			}
+
+			if err := a.out.WriteByte('\n'); err != nil {
+				return err
+			}
+		}
+	case "sort":
+		slices.Sort(a.rows)
+
+		if a.Mode == "-r" {
 			slices.Reverse(a.rows)
 		}
 
