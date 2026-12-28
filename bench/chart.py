@@ -44,7 +44,7 @@ def chart(cases, extra=()):
             color = "#f1ff93"
         print(f'    <rect x="{88+(i+0.13)*step:.2f}" y="{325-height:.2f}" width="{step*0.74:.2f}" height="{height:.2f}" rx="3" fill="{color}">'
               f'<title>{escape(name)} · {ratio:.2f}×</title></rect>')
-    print(f'''    <path d="M88 325H958" stroke="#496070"/>
+    print('''    <path d="M88 325H958" stroke="#496070"/>
     <text x="88" y="362" font-size="17" fill="#a5bfce">Main suite · one bar per workload, sorted by speedup</text>
     <text x="958" y="362" text-anchor="end" font-size="17" fill="#a5bfce">1× = Bash</text>''')
     if extra:
