@@ -139,7 +139,7 @@ func FuzzCompatibility(f *testing.F) {
 		f.Fatalf("%v %s", err, out)
 	}
 
-	for i := range 12 {
+	for i := range 15 {
 		f.Add(byte(i), []byte("color\ncolour\na\nab\n\\\""))
 	}
 
@@ -151,10 +151,15 @@ func FuzzCompatibility(f *testing.F) {
 		args := []string{"grep", "-E"}
 		native := true
 
-		switch k := kind % 12; k {
-		case 0, 1, 2, 3, 4, 5, 9, 10, 11:
+		switch k := kind % 15; k {
+		case 0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14:
 			pattern := []string{"colou{,1}r", "^ab+?$", "a{1,2}?", "a**", "[?+*]+", "^(ab|a){1,2}$"}[k%6]
 			switch k {
+			case 12, 13, 14:
+				args[1] = []string{"-w", "-wo", "-wF"}[k-12]
+				pattern = "a a"
+
+				data = append([]byte("ba a a\n"), data...)
 			case 10:
 				pattern = "b{,}"
 			case 11:
@@ -167,7 +172,7 @@ func FuzzCompatibility(f *testing.F) {
 			}
 
 			args = append(args, pattern)
-			native = k == 11 || k == 4 || k == 5 || k == 9 && len(data)%7 < 4
+			native = k >= 11 || k == 4 || k == 5 || k == 9 && len(data)%7 < 4
 
 			for i, c := range data {
 				if c >= 128 || c == 0 {

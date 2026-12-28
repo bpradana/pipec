@@ -175,6 +175,35 @@ def suite():
     cut = "cut -d' ' -f3"
     ml = ["--nidx", "--fs", "space"]
     dataset(data, rows, False)
+    line = "concat_ws(' ', " + ",".join(f"column{i}" for i in range(9)) + ")"
+    for label, pipeline, order in [
+        ("sort_field", "sort -k3,3", "column2, column0"),
+        ("sort_number_field", "sort -k1,1n", "column0::BIGINT"),
+        ("sort_field_head", "sort -k3,3 | head -5", "column2, column0 LIMIT 5"),
+    ]:
+        case(
+            label,
+            pipeline,
+            ["bash", "-c", pipeline],
+            f"SELECT {line} FROM {text} ORDER BY {order}",
+            cols,
+        )
+    word = "grep -wE 'ERROR|WARN' | wc -l"
+    case(
+        "word",
+        word,
+        ["bash", "-c", word],
+        f"SELECT count(*) FROM {text} WHERE column1 IN ('ERROR','WARN')",
+        cols,
+    )
+    chain = " | ".join(["sed s/x/y/g"] * 256)
+    case(
+        "sed_chain",
+        chain,
+        ["bash", "-c", chain],
+        f"SELECT replace({line},'x','y') FROM {text}",
+        cols,
+    )
     for name, cmd, expr, opts in [
         ("field", cut, "column2 FROM " + text, ["cut", "-f", "3"]),
         (
@@ -217,6 +246,42 @@ def suite():
         ),
     ]:
         case(name, cmd, ["bash", "-c", cmd], "SELECT " + expr, cols, ml + opts)
+        if name == "top10":
+            # Name-like, variable-length keys with a skew toward frequent users.
+            first = "ana joseph maya alex haruto grace nadia samuel nora fatima lina lucas isaac devon mei olivia".split()
+            last = "singh rodriguez nguyen murphy kim chen ibrahim santos thompson lee garcia shah wilson patel khan tan".split()
+            names = [f"{a}.{b}-{c}" for a in first for b in last for c in last]
+            r = random.Random(seed)
+            r.shuffle(names)
+            with data.open("w") as f:
+                for i in range(rows):
+                    user = names[int(r.random() ** 2 * len(names))]
+                    level = "ERROR" if i % 5 == 0 else "INFO"
+                    msg = "debug" if i % 7 == 0 else "request"
+                    f.write(
+                        f"{i:09d} {level} {user} api {msg} GET /items/{i % 1000} status=200 latency=3ms\n"
+                    )
+            case(
+                "top10_names",
+                cmd,
+                ["bash", "-c", cmd],
+                "SELECT " + expr,
+                cols,
+                ml + opts,
+            )
+    if not os.getenv("ONLY") or "escaped_dot" in os.environ["ONLY"].split(","):
+        with data.open("w") as f:
+            for i in range(rows):
+                ext = (".log", ".txt", ".log.gz", "-log")[i % 4]
+                f.write(f"/var/log/api/worker-{i:09d}{ext}\n")
+        match = r"grep -E '\.log$' | wc -l"
+        case(
+            "escaped_dot",
+            match,
+            ["bash", "-c", match],
+            "SELECT count(*) FROM read_csv('/dev/stdin',header=false,all_varchar=true) WHERE ends_with(column0,'.log')",
+            "'column0':'VARCHAR'",
+        )
     dataset(data, rows, True)
     js = "read_json_auto('/dev/stdin',format='newline_delimited')"
     cols = "'user':'VARCHAR','level':'VARCHAR','msg':'VARCHAR'"

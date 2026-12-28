@@ -2,7 +2,14 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"container/heap"
+	"io"
+	"maps"
+	"os"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -197,4 +204,176 @@ func awkField(line []byte, n int) []byte {
 	}
 
 	return nil
+}
+
+// A compact row points into one immutable input buffer. The first eight
+// significant bytes usually decide the order without chasing either offset.
+type fieldRow struct {
+	prefix             uint64
+	start, end, lo, hi uint32
+}
+
+func fieldPrefix(key []byte) uint64 {
+	var n uint64
+	for _, b := range key[:min(8, len(key))] {
+		n = n<<8 | uint64(b)
+	}
+
+	return n << (8 * (8 - min(8, len(key))))
+}
+
+func (a *accumulator) sortKeyFile(f *os.File) (bool, error) {
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return false, nil
+	}
+
+	start, err := f.Seek(0, io.SeekCurrent)
+
+	size := st.Size() - start
+	if err != nil || size < 256<<10 || size > 1<<30 {
+		return false, nil
+	}
+
+	data := make([]byte, size)
+	if _, err = io.ReadFull(f, data); err != nil {
+		return true, err
+	}
+
+	k := a.SortKeys[0]
+
+	n := bytes.Count(data, []byte{'\n'})
+	if data[len(data)-1] != '\n' {
+		n++
+	}
+
+	rows := make([]fieldRow, 0, n)
+
+	integers := k.Numeric
+
+	for at := 0; at < len(data); {
+		line, _, _ := bytes.Cut(data[at:], []byte{'\n'})
+		end := at + len(line)
+		lo, hi := keyBounds(line, a.Separator, k)
+
+		row := fieldRow{start: uint32(at), end: uint32(end), lo: uint32(at + lo), hi: uint32(at + hi)}
+
+		if k.Numeric {
+			if integers {
+				value, e := strconv.ParseInt(strings.TrimLeft(string(line[lo:hi]), " \t"), 10, 64)
+				if e != nil || bytes.IndexByte(line[lo:hi], '+') >= 0 {
+					integers = false
+				}
+
+				row.prefix = uint64(value) ^ (1 << 63)
+			}
+		} else {
+			row.prefix = fieldPrefix(line[lo:hi])
+		}
+
+		rows = append(rows, row)
+		at = end + 1
+	}
+
+	var numbers []numericRow
+	if k.Numeric && !integers {
+		numbers = make([]numericRow, len(rows))
+		for i, row := range rows {
+			numbers[i] = k.value(string(data[row.lo:row.hi]))
+			rows[i].prefix = uint64(i)
+		}
+	}
+
+	if !k.Numeric && a.Mode != "-r" {
+		if handled, e := a.writeGroupedFields(data, rows, k.Reverse); handled {
+			return true, e
+		}
+	}
+
+	parallelSort(rows, min(8, runtime.GOMAXPROCS(0)), func(x, y fieldRow) int {
+		var c int
+		if integers {
+			c = cmp.Compare(x.prefix, y.prefix)
+		} else if k.Numeric {
+			c = compareNumber(numbers[x.prefix], numbers[y.prefix])
+		} else {
+			c = cmp.Compare(x.prefix, y.prefix)
+			if c == 0 {
+				c = bytes.Compare(data[x.lo:x.hi], data[y.lo:y.hi])
+			}
+		}
+
+		if c != 0 {
+			if k.Reverse {
+				return -c
+			}
+
+			return c
+		}
+
+		c = bytes.Compare(data[x.start:x.end], data[y.start:y.end])
+		if a.Mode == "-r" {
+			return -c
+		}
+
+		return c
+	})
+
+	for _, row := range rows {
+		if _, err = a.out.Write(data[row.start:row.end]); err != nil {
+			return true, err
+		}
+
+		if err = a.out.WriteByte('\n'); err != nil {
+			return true, err
+		}
+	}
+
+	return true, nil
+}
+
+// Chronological logs are often already in whole-line tie-break order.
+// Group their offsets by key and sort only the distinct keys.
+func (a *accumulator) writeGroupedFields(data []byte, rows []fieldRow, reverse bool) (bool, error) {
+	groups := make(map[string]*[]uint32)
+
+	var previous []byte
+
+	for i, r := range rows {
+		line := data[r.start:r.end]
+		if bytes.Compare(previous, line) > 0 || len(groups) > 65536 {
+			return false, nil
+		}
+
+		previous = line
+		key := data[r.lo:r.hi]
+
+		group := groups[string(key)]
+		if group == nil {
+			group = new([]uint32)
+			groups[string(key)] = group
+		}
+
+		*group = append(*group, uint32(i))
+	}
+
+	keys := slices.Sorted(maps.Keys(groups))
+	if reverse {
+		slices.Reverse(keys)
+	}
+
+	for _, key := range keys {
+		for _, i := range *groups[key] {
+			row := rows[i]
+			if _, err := a.out.Write(data[row.start:row.end]); err != nil {
+				return true, err
+			}
+
+			if err := a.out.WriteByte('\n'); err != nil {
+				return true, err
+			}
+		}
+	}
+
+	return true, nil
 }

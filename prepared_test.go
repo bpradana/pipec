@@ -148,7 +148,7 @@ func TestFileKernels(t *testing.T) {
 // Arbitrary bytes only reach the in-process recognizer and the reference
 // decoder. A false negative simply selects the streaming fallback.
 func FuzzFlatFields(f *testing.F) {
-	for _, seed := range []string{`{}`, `{"m":"","v":"ok"}`, `{"m":"a","m":"b"}`, `{"v":"x",}`, `{"m":"\\t"}`} {
+	for _, seed := range []string{`{}`, `{"v":"雪🚲"}`, `{"m":"","v":"ok"}`, `{"m":"a","m":"b"}`, `{"v":"x",}`, `{"m":"\\t"}`} {
 		f.Add([]byte(seed))
 	}
 

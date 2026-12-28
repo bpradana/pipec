@@ -22,16 +22,19 @@ in KiB. Reproduce it with Docker on Linux ARM64 or an ARM64 Docker VM with
 at least six CPUs available.
 
 ```sh
-# Five tasks in the project README
-ROWS=1000000 SEED=127 RUNS=5 RIVALS=1 ONLY=field,top10,json_user,json_errors,escaped_object mise run bench-docker
+# README workloads
+ROWS=1000000 SEED=127 RUNS=5 RIVALS=1 ONLY=field,top10,top10_names,json_user,json_errors,escaped_object mise run bench-docker
 
-# All 42 DuckDB comparisons
+# Field sorting and filtering
+ROWS=1000000 SEED=127 RUNS=5 RIVALS=1 ONLY=sort_field,sort_number_field,sort_field_head,word,escaped_dot,sed_chain mise run bench-docker
+
+# All current comparisons, including additions to the original 42
 SEED=127 mise run bench-docker
 ```
 
 The runner prints the path to a fresh file in `bin/`. Pass that path to
 `python3 -B bench/duckdb_report.py PATH` to render your own DuckDB table.
-The [five-task samples](rivals-results.jsonl) include the other tools’ timings.
+The [original five tasks](rivals-results.jsonl), [paired username runs](usernames.jsonl) and [field, grep and JSON trials](compatibility-results.jsonl) include the other tools’ timings. The latter file collects separate development runs using the same seed and tool versions.
 Use `ROWS` to run a single input size. Set `ONLY=mixed_object,nested,unicode_object`
 to select workloads or `RIVALS=1` to also time the reference commands and
 Miller where implemented. Those extra timings appear in the raw samples.

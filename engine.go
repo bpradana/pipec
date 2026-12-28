@@ -20,11 +20,14 @@ import (
 )
 
 type pipeline struct {
-	Stages              []plan
-	Inputs              []string
-	Stats, WarnExternal bool
-	Jobs, MaxKeys       int
-	Memory              int64
+	Records, SortInput, CatInput bool
+	LocaleFallback               *pipeline
+	RequireByteOrder             bool
+	Stages                       []plan
+	Inputs                       []string
+	Stats, WarnExternal          bool
+	Jobs, MaxKeys                int
+	Memory                       int64
 }
 type plan struct {
 	Before, After                               int
@@ -52,6 +55,8 @@ type plan struct {
 	Sink                                        string
 }
 type operation struct {
+	Replacement        string
+	Global             bool
 	Suppress           bool
 	Kind, Pattern      string
 	Ranges             [][2]int
@@ -310,7 +315,11 @@ func (s plan) run(input *os.File, output *os.File) (status int) {
 			if op.Only || op.Word {
 				re := regexp.MustCompile(op.Pattern)
 				re.Longest()
+
 				a.patterns[i] = matcher{fallback: re}
+				if op.Word && !op.Only && wordAlternatives().MatchString(op.Pattern) {
+					a.patterns[i].alternatives = bytes.Split([]byte(op.Pattern), []byte("|"))
+				}
 			} else {
 				a.patterns[i] = compileMatcher(op.Pattern)
 			}
@@ -339,7 +348,7 @@ func (s plan) run(input *os.File, output *os.File) (status int) {
 
 	var err error
 
-	if s.Sink == "wc" || s.Sink == "gzip" || s.Sink == "context" || s.Sink == "delete" || s.Sink == "sed" {
+	if s.Sink == "wc" || s.Sink == "gzip" || s.Sink == "context" || s.Sink == "delete" {
 		err = a.stream(input)
 	} else if done, e := a.denseTop(input); done || e != nil {
 		err = e
@@ -454,7 +463,7 @@ func (a *accumulator) readText(in *bufio.Reader) error {
 			line = line[:len(line)-1]
 		}
 
-		a.unterminated = err == io.EOF && a.byteMode && (a.Sink == "head" || a.Sink == "tail")
+		a.unterminated = err == io.EOF
 		if e := a.consume(line); e != nil {
 			return e
 		}
@@ -521,6 +530,37 @@ func fields(line []byte, op operation, buf []byte) []byte {
 func (a *accumulator) consume(line []byte) error {
 	for i := range a.Ops {
 		op := &a.Ops[i]
+		if op.Kind == "sed" || op.Kind == "delete" {
+			if op.Kind == "sed" {
+				if bytes.Contains(line, []byte(op.Pattern)) {
+					n := 1
+					if op.Global {
+						n = -1
+					}
+
+					line = bytes.Replace(line, []byte(op.Pattern), []byte(op.Replacement), n)
+				}
+			} else {
+				buf := a.buffers[i][:0]
+
+				for _, b := range line {
+					if strings.IndexByte(op.Pattern, b) < 0 {
+						buf = append(buf, b)
+					}
+				}
+
+				a.buffers[i] = buf
+				line = buf
+			}
+
+			if a.unterminated && len(line) == 0 {
+				a.unterminated = false
+				return nil
+			}
+
+			continue
+		}
+
 		if op.Kind == "tr" {
 			// JSON projections can borrow parser storage. Translate a private copy.
 			if a.JSON {
@@ -532,6 +572,8 @@ func (a *accumulator) consume(line []byte) error {
 
 			continue
 		}
+
+		a.unterminated = false
 
 		if op.Kind == "awk" {
 			line = awkField(line, op.Fields[0])
@@ -585,7 +627,24 @@ func (a *accumulator) consume(line []byte) error {
 			match bool
 			hits  [][2]int
 		)
-		if op.Word || op.Only {
+
+		if op.Word && len(a.patterns[i].alternatives) > 0 {
+			for _, needle := range a.patterns[i].alternatives {
+				if containsWord(line, needle) {
+					match = true
+					break
+				}
+			}
+		} else if op.Word && !op.Only {
+			re := a.patterns[i].fallback
+
+			prefix, complete := re.LiteralPrefix()
+			if complete {
+				match = containsWord(line, []byte(prefix))
+			} else {
+				match = len(wordMatches(re, line, true)) > 0
+			}
+		} else if op.Only {
 			hits = wordMatches(a.patterns[i].fallback, line, op.Word)
 			match = len(hits) > 0
 		} else if op.Regex {
@@ -667,7 +726,9 @@ func (a *accumulator) consume(line []byte) error {
 
 		a.groupCount++
 	case "count":
-		a.count++
+		if !a.unterminated || a.CountRecords {
+			a.count++
+		}
 	case "top", "freq", "unique":
 		if a.runs != nil {
 			a.addFrequency(line)

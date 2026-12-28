@@ -24,7 +24,7 @@ pipec sees the whole pipeline. It counts users in parallel, then keeps just ten 
 pipec "cut -d' ' -f3 | sort | uniq -c | sort -rn | head -n 10" < access.log
 ```
 
-**321.2 ms → 16.9 ms** on a million log lines. That’s **19× faster** than the GNU pipeline and **5.7× faster** than the DuckDB CLI in [this test](#benchmarks).
+**321.2 ms → 16.9 ms** on a million log lines with numeric user IDs. That’s **19× faster** than the GNU pipeline and **5.7× faster** than the DuckDB CLI in [this test](#benchmarks).
 
 [![Top 10 users on one million rows. pipec 16.9 ms, DuckDB 96.2 ms, GNU tools 321.2 ms, Miller 789.9 ms.](bench/top-users.svg)](docs/benchmarks.md)
 
@@ -48,7 +48,7 @@ pipec explain 'grep ERROR | cut -f2 | head -5'
 
 [![Terminal showing one native stage for grep, cut and head. A typo in stage 3 is underlined with the suggestion “Did you mean head?”](docs/terminal.svg)](docs/reference.md#read-the-plan)
 
-**Does pipec really need to sort the whole file?** Try these with a list of request times in mind. You can inspect all three plans without any data.
+**Does pipec really need to sort the whole file?** Try these with a list of request times in mind. You can inspect all three plans without any data. If your locale needs a different sort order, pipec calls your installed `sort`. Use `LC_ALL=C` to try the native byte-order plans below.
 
 ```sh
 pipec explain 'sort -rn'
@@ -194,13 +194,14 @@ Your file count will vary. If the results differ, `verify` shows the first diffe
 
 | Task | pipec | DuckDB | jaq | Miller | GNU |
 |:---|---:|---:|---:|---:|---:|
-| Top 10 users | **16.9** | 96.2 | — | 789.9 | 321.2 |
+| Top 10 users by numeric ID | **16.9** | 96.2 | — | 789.9 | 321.2 |
+| Top 10 users by name | **37.0** | 92.3 | — | 644.8 | 387.0 |
 | Extract a log field | **35.6** | 116.1 | — | 736.2 | 122.9 |
 | Extract a JSON field | **45.9** | 123.8 | 1,951.0 | 3,325.8 | — |
 | Users on error rows | **32.1** | 93.7 | 2,199.1 | 3,167.4 | — |
 | Two JSON fields with escapes | **92.3** | 217.0 | 3,050.5 | — | — |
 
-A dash means no equivalent command was timed. DuckDB shows the faster median from inferred and explicit schemas.
+The [username test](docs/benchmarks.md#usernames-and-field-sorts) uses names like `maya.nguyen-shah` with uneven traffic. A dash means no equivalent command was timed. DuckDB shows the faster median from inferred and explicit schemas.
 
 pipec recorded a lower median in [all 42 DuckDB CLI comparisons](bench/duckdb-results.md). Small inputs can favor the shell. In the [GNU suite](bench/matrix.md), Bash won the 100-line filter by 0.15 ms.
 

@@ -13,6 +13,7 @@ import (
 type matcher struct {
 	required       []byte
 	alternatives   [][]byte
+	suffixes       [][]byte
 	fallback       *regexp.Regexp
 	parts          [][]byte
 	anchored, fold bool
@@ -35,6 +36,11 @@ func compileMatcher(pattern string) matcher {
 		var m matcher
 
 		for _, term := range expr.Sub {
+			if suffix := literalSuffix(term); suffix != nil {
+				m.suffixes = append(m.suffixes, suffix)
+				continue
+			}
+
 			if term.Op != syntax.OpLiteral || term.Flags&syntax.FoldCase != 0 {
 				return fallback
 			}
@@ -43,6 +49,10 @@ func compileMatcher(pattern string) matcher {
 		}
 
 		return m
+	}
+
+	if suffix := literalSuffix(expr); suffix != nil {
+		return matcher{suffixes: [][]byte{suffix}}
 	}
 
 	terms := []*syntax.Regexp{expr}
@@ -92,8 +102,21 @@ func compileMatcher(pattern string) matcher {
 	return m
 }
 
+func literalSuffix(expr *syntax.Regexp) []byte {
+	if expr.Op == syntax.OpConcat && len(expr.Sub) == 2 && expr.Sub[0].Op == syntax.OpLiteral && expr.Sub[0].Flags&syntax.FoldCase == 0 && expr.Sub[1].Op == syntax.OpEndText {
+		return []byte(string(expr.Sub[0].Rune))
+	}
+
+	return nil
+}
 func (m matcher) match(line []byte) bool {
-	if len(m.alternatives) > 0 {
+	if len(m.alternatives)+len(m.suffixes) > 0 {
+		for _, v := range m.suffixes {
+			if bytes.HasSuffix(line, v) {
+				return true
+			}
+		}
+
 		for _, v := range m.alternatives {
 			if bytes.Contains(line, v) {
 				return true

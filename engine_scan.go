@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // Match complete lines in-place. Carry only the overlap needed for a match
@@ -111,8 +112,21 @@ func flatFields(b []byte, match, output string) (test, value []byte, ok bool) {
 		i += 3
 
 		start = i
-		for i < len(b) && plainJSONByte[b[i]] {
-			i++
+		for {
+			for i < len(b) && plainJSONByte[b[i]] {
+				i++
+			}
+
+			if i >= len(b) || b[i] < utf8.RuneSelf {
+				break
+			}
+
+			_, width := utf8.DecodeRune(b[i:])
+			if width == 1 {
+				return nil, nil, false
+			}
+
+			i += width
 		}
 
 		if i+1 >= len(b) || b[i] != '"' {
@@ -210,7 +224,7 @@ func (a *accumulator) reduceJSONFile(f *os.File) (bool, error) {
 		if p.Sink != "count" {
 			return false, nil
 		}
-	case p.MatchKey != "" || p.Raw && projection().MatchString(p.Query) && strings.Count(p.Query, ".") == 1 && p.Query != ".":
+	case p.rawSelector() || p.Raw && projection().MatchString(p.Query) && strings.Count(p.Query, ".") == 1 && p.Query != ".":
 		if p.Sink != "count" && p.Sink != "freq" && p.Sink != "unique" && p.Sink != "top" {
 			return false, nil
 		}

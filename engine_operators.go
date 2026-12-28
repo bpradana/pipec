@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"unicode/utf8"
 )
 
 func rangeFields(line []byte, op operation, buf []byte) []byte {
@@ -48,13 +49,31 @@ func wordByte(b byte) bool {
 func wordMatches(re *regexp.Regexp, line []byte, word bool) [][2]int {
 	var hits [][2]int
 
-	for _, loc := range re.FindAllIndex(line, -1) {
-		l, h := loc[0], loc[1]
-		if word && (l > 0 && wordByte(line[l-1]) || h < len(line) && wordByte(line[h])) {
+	if !word {
+		for _, loc := range re.FindAllIndex(line, -1) {
+			hits = append(hits, [2]int{loc[0], loc[1]})
+		}
+
+		return hits
+	}
+
+	for at := 0; at <= len(line); {
+		loc := re.FindIndex(line[at:])
+		if loc == nil {
+			break
+		}
+
+		l, h := at+loc[0], at+loc[1]
+
+		_, width := utf8.DecodeRune(line[l:])
+
+		at = l + max(1, width)
+		if l > 0 && wordByte(line[l-1]) || h < len(line) && wordByte(line[h]) {
 			continue
 		}
 
 		hits = append(hits, [2]int{l, h})
+		at = max(at, h)
 	}
 
 	return hits
@@ -157,30 +176,29 @@ func (a *accumulator) offerNumber(row numericRow) {
 	}
 }
 
-func (h numberHeap) sort(workers int) {
-	if workers < 2 || len(h.rows) < 65536 {
-		slices.SortFunc(h.rows, h.compare)
+func parallelSort[T any](rows []T, workers int, compare func(T, T) int) {
+	if workers < 2 || len(rows) < 65536 {
+		slices.SortFunc(rows, compare)
 		return
 	}
 
-	mid := len(h.rows) / 2
-	left, right := numberHeap{h.rows[:mid], h.reverse}, numberHeap{h.rows[mid:], h.reverse}
+	mid := len(rows) / 2
 
 	var wg sync.WaitGroup
-	wg.Go(func() { left.sort(workers / 2) })
-	right.sort(workers - workers/2)
+	wg.Go(func() { parallelSort(rows[:mid], workers/2, compare) })
+	parallelSort(rows[mid:], workers-workers/2, compare)
 	wg.Wait()
 
-	if h.compare(left.rows[mid-1], right.rows[0]) <= 0 {
+	if compare(rows[mid-1], rows[mid]) <= 0 {
 		return
 	}
 
-	l, r := slices.Clone(left.rows), right.rows
+	l, r := slices.Clone(rows[:mid]), rows[mid:]
 	for i := 0; len(l) > 0; i++ {
-		if len(r) == 0 || h.compare(l[0], r[0]) <= 0 {
-			h.rows[i], l = l[0], l[1:]
+		if len(r) == 0 || compare(l[0], r[0]) <= 0 {
+			rows[i], l = l[0], l[1:]
 		} else {
-			h.rows[i], r = r[0], r[1:]
+			rows[i], r = r[0], r[1:]
 		}
 	}
 }
@@ -191,7 +209,7 @@ func (a *accumulator) writeNumbers() error {
 		a.numbers.reverse = !a.numbers.reverse
 	}
 
-	a.numbers.sort(min(8, runtime.GOMAXPROCS(0)))
+	parallelSort(a.numbers.rows, min(8, runtime.GOMAXPROCS(0)), a.numbers.compare)
 
 	for _, row := range a.numbers.rows {
 		if _, err := fmt.Fprintln(a.out, row.text); err != nil {
@@ -201,3 +219,29 @@ func (a *accumulator) writeNumbers() error {
 
 	return nil
 }
+
+func containsWord(line, needle []byte) bool {
+	for at := 0; at <= len(line); {
+		n := bytes.Index(line[at:], needle)
+		if n < 0 {
+			return false
+		}
+
+		lo := at + n
+
+		hi := lo + len(needle)
+		if (lo == 0 || !wordByte(line[lo-1])) && (hi == len(line) || !wordByte(line[hi])) {
+			return true
+		}
+
+		at = lo + 1
+	}
+
+	return false
+}
+
+// For alternatives made of word characters, no shorter match can end at
+// a word boundary inside the longest match. Keep native -wo extraction.
+var wordAlternatives = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^\w+(\|\w+)*$`)
+})

@@ -33,9 +33,12 @@ Build `bin/pipec` with GNU tools on `PATH` and run the selected upstream fixture
 ```sh
 mise run build
 python3 -B scripts/compat.py --full
+python3 -B scripts/differential.py
 ```
 
-The harness verifies fixture hashes and reads test records without executing downloaded scripts. It compares exit status and stdout. The nightly job uploads the report. Pull requests run up to eight applicable cases per suite.
+The differential script checks 3,000 whole-word grep cases and 15,000 randomized pipelines against GNU tools, including commands after rankings. Each case uses its index as a reproducible seed.
+
+The upstream harness verifies fixture hashes and reads test records without executing downloaded scripts. It compares exit status and stdout. The nightly job uploads the report. Pull requests run up to eight applicable cases per suite.
 
 For targeted fuzzing, replace `FuzzProjection` in the following command with another target.
 

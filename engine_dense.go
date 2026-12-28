@@ -248,7 +248,7 @@ func (a *accumulator) denseTop(f *os.File) (bool, error) {
 	)
 
 	switch {
-	case len(a.Ops) == 0 && a.JSON && a.MatchKey != "":
+	case len(a.Ops) == 0 && a.JSON && a.rawSelector():
 		d := learnSelector(sample, a.plan)
 		if d == nil {
 			return false, nil

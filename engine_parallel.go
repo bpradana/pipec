@@ -55,6 +55,12 @@ func (a *accumulator) readFile(f *os.File) error {
 	bounded := (a.Sink == "numericTop" || a.Sink == "lexTop" || a.Sink == "keyTop") && a.N <= 4096
 
 	reducible := bounded || a.Sink == "count" || a.Sink == "freq" || a.Sink == "unique" || a.Sink == "top"
+	if a.Sink == "keysort" && len(a.SortKeys) == 1 && len(a.Ops) == 0 {
+		if handled, e := a.sortKeyFile(f); handled || e != nil {
+			return e
+		}
+	}
+
 	if a.limit != 0 || !packable && !ordered && !reducible {
 		return serial()
 	}

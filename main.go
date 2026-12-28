@@ -242,6 +242,7 @@ func (o options) execute(action string, args []string) error {
 	}
 
 	if o.gzip {
+		p.Records, p.SortInput = false, false
 		p.Stages = append([]plan{{Sink: "gzip", Labels: []string{"gzip input"}}}, p.Stages...)
 	}
 
@@ -258,7 +259,7 @@ func (o options) execute(action string, args []string) error {
 	}
 
 	for _, path := range o.inputs {
-		if !strings.ContainsAny(path, "*?[") {
+		if _, e := os.Stat(path); e == nil || !strings.ContainsAny(path, "*?[") {
 			p.Inputs = append(p.Inputs, path)
 			continue
 		}
@@ -310,6 +311,37 @@ func (o options) execute(action string, args []string) error {
 		return nil
 	}
 
+	if len(o.inputs) > 0 {
+		for i, path := range p.Inputs {
+			if path != "-" {
+				p.Inputs[i], err = filepath.Abs(path)
+				if err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	if byteOrder() && slices.ContainsFunc(cmds, func(a []string) bool { return a[0] == "sort" }) {
+		p.RequireByteOrder = true
+
+		if !o.native {
+			alt, e := planLocale(slices.Clone(cmds), true, false)
+			if e != nil {
+				return e
+			}
+
+			if o.gzip {
+				alt.Stages = append([]plan{p.Stages[0]}, alt.Stages...)
+			}
+
+			fallback := p
+			fallback.RequireByteOrder = false
+			fallback.Stages = alt.Stages
+			p.LocaleFallback = &fallback
+		}
+	}
+
 	code, err := generate(p)
 	if err == nil {
 		if action == "emit" {
@@ -325,6 +357,10 @@ func (o options) execute(action string, args []string) error {
 	}
 
 	if action == "build" {
+		if p.LocaleFallback != nil {
+			fmt.Fprintln(os.Stderr, "Requires sort in locales with non-byte collation or numeric formatting")
+		}
+
 		for _, s := range p.Stages {
 			if len(s.Args) > 0 {
 				fmt.Fprintln(os.Stderr, "Requires", s.Args[0])
@@ -392,7 +428,7 @@ func explain(p pipeline) {
 				note += " (LC_ALL=C)"
 			}
 		} else {
-			if s.JSON && s.MatchKey == "" && len(s.ArrayFields) == 0 && len(s.ObjectFields) == 0 && !projection().MatchString(s.Query) {
+			if s.JSON && s.MatchKey == "" && !simpleIterator().MatchString(s.Query) && len(s.ArrayFields) == 0 && len(s.ObjectFields) == 0 && !projection().MatchString(s.Query) {
 				note = "general jq, parallel on large regular files"
 			}
 

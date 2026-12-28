@@ -14,90 +14,168 @@ import (
 	"time"
 )
 
+func byteOrder() bool {
+	for _, category := range []string{"LC_COLLATE", "LC_NUMERIC"} {
+		locale := os.Getenv("LC_ALL")
+		if locale == "" {
+			locale = os.Getenv(category)
+		}
+
+		if locale == "" {
+			locale = os.Getenv("LANG")
+		}
+
+		switch strings.ToLower(locale) {
+		case "", "c", "posix", "c.utf-8", "c.utf8":
+		default:
+			return false
+		}
+	}
+
+	return true
+}
+
 func executePlan(p pipeline) int {
-	input, closeInput, err := openInputs(p.Inputs)
+	if p.RequireByteOrder && !byteOrder() {
+		if p.LocaleFallback == nil {
+			fmt.Fprintln(os.Stderr, "pipec: sort requires caller locale, unavailable in native-only mode")
+			return 1
+		}
+
+		p = *p.LocaleFallback
+	}
+
+	return p.runInputs(os.Stdout)
+}
+
+func (p pipeline) runInputs(output *os.File) int {
+	if len(p.Inputs) == 0 || len(p.Inputs) == 1 && p.Inputs[0] == "-" {
+		return p.execute(os.Stdin, output)
+	}
+
+	if len(p.Inputs) == 1 {
+		f, err := os.Open(p.Inputs[0])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "pipec:", err)
+			return 1
+		}
+		defer func() { _ = f.Close() }()
+
+		return p.execute(f, output)
+	}
+	// A failed sort must never publish partially sorted data.
+	if p.SortInput {
+		f, err := os.CreateTemp("", "pipec-input-*")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "pipec:", err)
+			return 1
+		}
+		defer func() { _ = f.Close(); _ = os.Remove(f.Name()) }()
+
+		if !p.copyInputs(f) {
+			return 1
+		}
+
+		if _, err = f.Seek(0, 0); err != nil {
+			fmt.Fprintln(os.Stderr, "pipec:", err)
+			return 1
+		}
+
+		return p.execute(f, output)
+	}
+
+	r, w, err := os.Pipe()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "pipec:", err)
 		return 1
 	}
 
-	code := p.execute(input, os.Stdout)
+	done := make(chan bool, 1)
+	go func() { done <- p.copyInputs(w); _ = w.Close() }()
 
-	if err := closeInput(); err != nil {
-		fmt.Fprintln(os.Stderr, "pipec:", err)
-		return 1
+	code := p.execute(r, output)
+	_ = r.Close()
+
+	select {
+	case ok := <-done:
+		if !ok {
+			return 1
+		}
+	default: // An early consumer may finish while stdin is still blocked.
 	}
 
 	return code
 }
 
-func openInputs(paths []string) (*os.File, func() error, error) {
-	noop := func() error { return nil }
-	if len(paths) == 0 || len(paths) == 1 && paths[0] == "-" {
-		return os.Stdin, noop, nil
-	}
+func (p pipeline) copyInputs(out *os.File) bool {
+	buf := make([]byte, 128<<10)
+	partial, ok := false, true
 
-	if len(paths) == 1 {
-		f, err := os.Open(paths[0])
-		if err != nil {
-			return nil, nil, err
+	for _, path := range p.Inputs {
+		f := os.Stdin
+
+		var err error
+		if path != "-" {
+			f, err = os.Open(path)
 		}
 
-		return f, f.Close, nil
-	}
+		if err == nil {
+			first := true
 
-	r, w, err := os.Pipe()
-	if err != nil {
-		return nil, nil, err
-	}
+			for {
+				var n int
 
-	done := make(chan error, 1)
+				n, err = f.Read(buf)
+				if n > 0 {
+					var writeErr error
+					if first && partial && p.Records {
+						_, writeErr = out.WriteString("\n")
+					}
 
-	go func() {
-		defer func() { _ = w.Close() }()
+					if writeErr == nil {
+						_, writeErr = out.Write(buf[:n])
+					}
 
-		for _, path := range paths {
-			f := os.Stdin
+					if writeErr != nil {
+						if f != os.Stdin {
+							_ = f.Close()
+						}
 
-			if path != "-" {
-				var e error
+						if errors.Is(writeErr, syscall.EPIPE) {
+							return ok
+						}
 
-				f, e = os.Open(path)
-				if e != nil {
-					done <- e
-					return
+						fmt.Fprintln(os.Stderr, "pipec:", writeErr)
+
+						return false
+					}
+
+					first = false
+					partial = buf[n-1] != '\n'
+				}
+
+				if err != nil {
+					break
 				}
 			}
 
-			_, e := io.Copy(w, f)
 			if f != os.Stdin {
 				_ = f.Close()
 			}
+		}
 
-			if e != nil {
-				if errors.Is(e, syscall.EPIPE) {
-					e = nil
-				}
+		if err != nil && err != io.EOF {
+			fmt.Fprintln(os.Stderr, "pipec:", err)
 
-				done <- e
-
-				return
+			if !p.CatInput {
+				return false
 			}
+
+			ok = false
 		}
+	}
 
-		done <- nil
-	}()
-
-	return r, func() error {
-		_ = r.Close()
-
-		select {
-		case e := <-done:
-			return e
-		default:
-			return nil
-		}
-	}, nil
+	return ok
 }
 
 type stageStats struct {

@@ -70,12 +70,12 @@ The reference target is GNU tools under `LC_ALL=C` and upstream jq. External sta
 | Area | Behavior |
 |---|---|
 | grep | Go regex matching is Unicode-aware. GNU ERE intervals such as `{,}` and `{,1}`, stacked quantifiers and escaped EREs go to installed grep. |
-| sort and cut | Byte ordering and byte positions. Unsupported key modifiers and delimiter forms use installed tools. |
+| sort and cut | Byte positions for cut. Sort uses installed tools outside C, POSIX and C.UTF-8. Unsupported key modifiers and delimiter forms use installed tools. |
 | wc | A single explicit operand includes its name. Stdin and `-i` print counts alone. Multiple operands use installed wc. |
-| jq | Simple object projections preserve requested field order across escaped rows. General queries and nested values can differ in key order, number precision or available functions. |
+| jq | Native selectors and lookups retain object order. Projections follow query order. Merges use installed jq. Numeric expressions can turn `1.0` into `1`. |
 | Text and exit status | Use LF-delimited text without NULs. The rightmost failing group determines status. A final grep with no matches returns 1. |
 
-[Compatibility CI](https://github.com/bpradana/pipec/actions/workflows/compatibility.yml) reports native passes, fallback passes and exclusions separately. The local full selection passed 148 GNU grep, 11 GNU sort and 12 jq cases, including 39 grep fallbacks. Those cases cover a subset of upstream fixtures. [Pilot feedback guide](pilot.md).
+[Compatibility CI](https://github.com/bpradana/pipec/actions/workflows/compatibility.yml) reports native passes, fallback passes and exclusions separately. The local full selection passed 148 GNU grep, 11 GNU sort and 12 jq cases, including 24 grep and 8 jq fallbacks. Those cases cover a subset of upstream fixtures. [Pilot feedback guide](pilot.md).
 
 ### Limits
 

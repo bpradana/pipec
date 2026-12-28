@@ -2,6 +2,14 @@
 
 [Download a release](https://github.com/bpradana/pipec/releases) · [Install from source](guide.md#install) · [Publish a release](#publish-a-release)
 
+## v1.3.1 draft
+
+- Fixed a planner bug in v1.2.0 and v1.3.0 that skipped the command after a frequency ranking, including rankings followed by `head`.
+- Preserved file boundaries for line readers and checked separate file operands in `verify`. Use `cat` first to keep raw concatenation.
+- Preserved jq object order and fixed overlapping whole-word grep matches.
+- Restored live output from gzip and `tr -d`. Saved `-i` paths now work from other directories.
+- Sorting in other locales and complex jq object queries may now require installed tools. Check `pipec explain` before using `--native-only`.
+
 ## Verify and install
 
 Download the desired archive or package plus `checksums.txt` and `checksums.bundle` from the same release into an empty directory. Set `TAG` to the exact release tag and `FILE` to the downloaded filename. On Linux with cosign and GNU coreutils, run

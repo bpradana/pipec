@@ -10,33 +10,35 @@ import (
 	"strings"
 )
 
-func verify(cmds [][]string, p pipeline, limit int) error {
-	input, closeInput, err := openInputs(p.Inputs)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = closeInput() }()
+func sampleFile(dir, path string, limit int) (string, int, error) {
+	f := os.Stdin
 
-	dir, err := os.MkdirTemp("", "pipec-verify-")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
+	if path != "-" {
+		var err error
 
-	sample, err := os.CreateTemp(dir, "input")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = sample.Close() }()
+		f, err = os.Open(path)
+		if err != nil {
+			return "", 0, err
+		}
 
-	reader := bufio.NewReader(input)
+		defer func() { _ = f.Close() }()
+	}
+
+	out, err := os.CreateTemp(dir, "input")
+	if err != nil {
+		return "", 0, err
+	}
+
+	defer func() { _ = out.Close() }()
+
+	reader := bufio.NewReader(f)
 
 	n := 0
 	for n < limit {
 		line, e := reader.ReadBytes('\n')
 		if len(line) > 0 {
-			if _, err := sample.Write(line); err != nil {
-				return err
+			if _, err = out.Write(line); err != nil {
+				return "", 0, err
 			}
 
 			n++
@@ -47,39 +49,121 @@ func verify(cmds [][]string, p pipeline, limit int) error {
 		}
 
 		if e != nil {
-			return e
+			return "", 0, e
 		}
 	}
 
+	return out.Name(), n, nil
+}
+
+// Build reference stdin independently of the native multi-file reader.
+func referenceInput(dir string, paths []string, records bool) (*os.File, error) {
+	if len(paths) == 1 {
+		return os.Open(paths[0])
+	}
+
+	out, err := os.CreateTemp(dir, "stdin")
+	if err != nil {
+		return nil, err
+	}
+
+	partial := false
+
+	for _, path := range paths {
+		f, e := os.Open(path)
+		if e != nil {
+			_ = out.Close()
+			return nil, e
+		}
+
+		info, e := f.Stat()
+		if e == nil && info.Size() > 0 {
+			if records && partial {
+				_, e = out.WriteString("\n")
+			}
+
+			if e == nil {
+				_, e = io.Copy(out, f)
+			}
+
+			if e == nil && records {
+				var last [1]byte
+
+				_, e = f.ReadAt(last[:], info.Size()-1)
+				partial = last[0] != '\n'
+			}
+		}
+
+		_ = f.Close()
+		if e != nil {
+			_ = out.Close()
+			return nil, e
+		}
+	}
+
+	if _, err = out.Seek(0, 0); err != nil {
+		_ = out.Close()
+		return nil, err
+	}
+
+	return out, nil
+}
+
+func verify(cmds [][]string, p pipeline, limit int) error {
+	dir, err := os.MkdirTemp("", "pipec-verify-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	paths := p.Inputs
+	if len(paths) == 0 {
+		paths = []string{"-"}
+	}
+
+	n := 0
+
+	var samples []string
+
+	for _, path := range paths {
+		file, count, e := sampleFile(dir, path, limit-n)
+		if e != nil {
+			return e
+		}
+
+		n += count
+
+		samples = append(samples, file)
+	}
+
 	ref := pipeline{}
+	stdin := samples
 
 	for i, a := range cmds {
 		if i == 0 && len(p.Inputs) > 0 {
-			first, files := splitFiles(canonical(a))
-			if len(files) > 0 && slices.Equal(files, p.Inputs) {
-				a = first
-				// Keep the file-operand form on both sides without letting
-				// system wc read past the sampled prefix.
-				if a[0] == "wc" && p.Stages[0].CountName != "" {
+			_, files := splitFiles(canonical(a))
+			if len(files) > 0 && slices.Equal(files, p.Inputs) && (len(files) != 1 || files[0] != "-") {
+				a = append(slices.Clone(a[:len(a)-len(files)]), samples...)
+				stdin = nil
+
+				if p.Stages[0].CountName != "" {
 					p.Stages = slices.Clone(p.Stages)
-
-					name := sample.Name()
-					if p.Stages[0].CountName == "-" {
-						name = "-"
-					}
-
-					p.Stages[0].CountName = name
-					a = append(slices.Clone(first), name)
-				}
-
-				if a[0] == "jq" && a[1] == "-pretty" {
-					a = []string{"jq", a[2]}
+					p.Stages[0].CountName = samples[0]
 				}
 			}
 		}
 
-		ref.Stages = append(ref.Stages, plan{Args: a, CLocale: useCLocale(a[0])})
+		ref.Stages = append(ref.Stages, plan{Args: a})
 	}
+
+	p.Inputs = samples
+
+	sample, err := referenceInput(dir, stdin, p.Records)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = sample.Close() }()
 
 	var (
 		streams  [2]*bufio.Reader
@@ -87,17 +171,18 @@ func verify(cmds [][]string, p pipeline, limit int) error {
 	)
 
 	for i, job := range []pipeline{ref, p} {
-		if _, err := sample.Seek(0, 0); err != nil {
-			return err
-		}
-
 		out, err := os.CreateTemp(dir, "result")
 		if err != nil {
 			return err
 		}
 		defer func() { _ = out.Close() }()
 
-		statuses[i] = job.execute(sample, out)
+		if i == 0 {
+			statuses[i] = job.execute(sample, out)
+		} else {
+			statuses[i] = job.runInputs(out)
+		}
+
 		if _, err := out.Seek(0, 0); err != nil {
 			return err
 		}

@@ -13,7 +13,7 @@ import (
 
 // Recognize only simple keys and unescaped literal strings.
 var selectField = sync.OnceValue(func() *regexp.Regexp {
-	return regexp.MustCompile(`^\s*select\s*\(\s*\.([a-zA-Z_][a-zA-Z_0-9]*)\s*([!=]=)\s*"([a-zA-Z0-9_ .-]*)"\s*\)\s*\|\s*\.([a-zA-Z_][a-zA-Z_0-9]*)\s*$`)
+	return regexp.MustCompile(`^\s*select\s*\(\s*\.([a-zA-Z_][a-zA-Z_0-9]*)\s*([!=]=)\s*"([a-zA-Z0-9_ .-]*)"\s*\)\s*(?:\|\s*\.([a-zA-Z_][a-zA-Z_0-9]*)\s*)?$`)
 })
 
 func (p *pipeline) appendStage(stage plan) {
@@ -30,6 +30,10 @@ var arrayProjection = sync.OnceValue(func() *regexp.Regexp {
 
 var objectProjection = sync.OnceValue(func() *regexp.Regexp {
 	return regexp.MustCompile(`^\{\s*[a-zA-Z_][a-zA-Z_0-9]*(?:\s*,\s*[a-zA-Z_][a-zA-Z_0-9]*)*\s*\}$`)
+})
+
+var scalarQuery = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^(?:length|type|\.[A-Za-z_][A-Za-z_0-9]*\s*\+\s*[0-9]+)$`)
 })
 
 func jsonStage(flag, query string) (plan, error) {
@@ -49,6 +53,7 @@ func jsonStage(flag, query string) (plan, error) {
 		query = q.String()
 	}
 
+	query = strings.TrimSpace(query)
 	if objectProjection().MatchString(query) {
 		for _, field := range strings.Split(strings.Trim(query, "{}"), ",") {
 			name := strings.TrimSpace(field)
@@ -68,11 +73,18 @@ func jsonStage(flag, query string) (plan, error) {
 		stage.Labels[0] = "jq (array projection)"
 	}
 
-	if m := selectField().FindStringSubmatch(query); stage.Raw && m != nil {
+	if m := selectField().FindStringSubmatch(query); m != nil {
 		stage.MatchKey, stage.MatchValue, stage.OutputKey = m[1], m[3], m[4]
+
 		stage.NotEqual = m[2] == "!="
 		stage.Labels[0] = "jq (specialized selector)"
 	}
+
+	if stage.MatchKey == "" && len(stage.ObjectFields)+len(stage.ArrayFields) == 0 && !projection().MatchString(query) && !simpleIterator().MatchString(query) && !scalarQuery().MatchString(query) {
+		return plan{}, fmt.Errorf("jq query requires installed jq to preserve object order")
+	}
+
+	stage.Query = query
 
 	return stage, nil
 }
@@ -101,6 +113,14 @@ func fallbackReason(args []string) string {
 }
 
 func planCommands(cmds [][]string, external bool) (pipeline, error) {
+	return planLocale(cmds, external, byteOrder())
+}
+
+func planLocale(cmds [][]string, external, byteSort bool) (pipeline, error) {
+	if len(cmds) == 0 {
+		return pipeline{}, fmt.Errorf("empty pipeline")
+	}
+
 	original := make([][]string, len(cmds))
 	copy(original, cmds)
 
@@ -108,21 +128,23 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 		cmds[i] = canonical(a)
 	}
 
+	source := cmds[0][0]
+
 	var inputs []string
 
 	var countOperand string
 
-	if len(cmds) > 0 {
+	{
 		first, files := splitFiles(cmds[0])
 		if len(files) > 0 {
 			// Only take file operands when the remaining command is native.
-			if _, err := planCommands([][]string{first}, false); err == nil && (len(files) == 1 || first[0] == "cat" || first[0] == "sort" || first[0] == "jq") {
+			if _, err := planLocale([][]string{first}, false, true); err == nil && (len(files) == 1 || first[0] == "cat" || first[0] == "sort" || first[0] == "jq") {
 				cmds[0], inputs = first, files
 				if first[0] == "wc" {
 					countOperand = files[0]
 				}
 
-				if first[0] == "cat" {
+				if first[0] == "cat" || first[0] == "sort" && !byteSort {
 					original[0] = first
 				}
 			}
@@ -148,6 +170,14 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 	)
 
 	result.Inputs = inputs
+	result.SortInput = source == "sort"
+	result.CatInput = source == "cat"
+
+	result.Records = slices.Contains([]string{"sort", "uniq", "grep", "cut", "awk", "sed", "head", "tail", "jq"}, source) || source == "wc" && slices.Equal(cmds[0], []string{"wc", "-l"})
+	if (source == "head" || source == "tail") && len(cmds[0]) > 1 && (strings.HasPrefix(cmds[0][1], "-c") || strings.HasPrefix(cmds[0][1], "--bytes")) {
+		result.Records = false
+	}
+
 	flush := func() {
 		result.appendStage(stage)
 		stage = plan{}
@@ -158,6 +188,22 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 
 		if !slices.Equal(a, []string{"wc", "-l"}) {
 			if direct, ok := streamStage(a); ok {
+				if direct.Sink == "sed" || (direct.Sink == "delete" && !strings.Contains(direct.Mode, "\n") && (len(stage.Ops) > 0 || i+1 < len(cmds))) {
+					op := operation{Kind: direct.Sink, Pattern: direct.Mode, Replacement: direct.Separator, Global: direct.N < 0}
+					// Repeating an idempotent substitution cannot introduce another match.
+					if len(stage.Ops) > 0 && op.Kind == "sed" && op.Global && len(op.Pattern) == 1 && !strings.Contains(op.Replacement, op.Pattern) {
+						last := stage.Ops[len(stage.Ops)-1]
+						if last.Kind == op.Kind && last.Global && last.Pattern == op.Pattern && last.Replacement == op.Replacement {
+							continue
+						}
+					}
+
+					stage.Ops = append(stage.Ops, op)
+					stage.Labels = append(stage.Labels, a[0])
+
+					continue
+				}
+
 				flush()
 
 				if i == 0 && a[0] == "wc" {
@@ -175,13 +221,19 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 
 		limit, isHead := headLimit(a)
 		switch {
+		case a[0] == "sort" && !byteSort:
+			reason = "sort requires caller locale"
 		case a[0] == "":
 			return pipeline{}, fmt.Errorf("empty command at stage %d", i+1)
 		case len(a) == 3 && a[0] == "jq" && (a[1] == "-r" || a[1] == "-c" || a[1] == "-pretty" || a[1] == "-rc"):
 			flush()
 
 			next, err := jsonStage(a[1], a[2])
-			if external && (err != nil || strings.Contains(a[2], "input_line_number") || strings.Contains(a[2], "del(") || strings.Contains(a[2], "ltrimstr(") || strings.Contains(a[2], "]?")) {
+			if external && err != nil {
+				if strings.Contains(err.Error(), "object order") {
+					reason = err.Error()
+				}
+
 				break
 			}
 

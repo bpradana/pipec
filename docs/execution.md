@@ -18,13 +18,15 @@ Compact string fields and simple nested lookups can be read directly. More compl
 
 ## JSON reductions
 
-For flat JSON objects with unescaped ASCII string values, simple raw field lookups and selectors can count, deduplicate or group directly in parallel. Compact object and array projections followed by `wc -l` can validate records and count them without building output. A compact field lookup followed by `jq -r '.' | wc -l` can also use a single scan.
+For flat JSON objects with unescaped UTF-8 string values, simple raw field lookups and selectors can count, deduplicate or group directly in parallel. Compact object and array projections followed by `wc -l` can validate records and count them without building output. A compact field lookup followed by `jq -r '.' | wc -l` can also use a single scan.
 
 If a record needs the general decoder, pipec discards speculative results and restarts at the input offset where the query began. General jq queries on large regular files evaluate batches in input order.
 
 ## Ordering and counting
 
-Ordinary and numeric sorts followed by `head` or `tail` use a bounded heap. Field sorts such as `sort -k3,3 | head -5` also use a bounded heap with `head`. Workers compare the primary field before copying a candidate. Ties use the remaining keys and then the whole line. A full field sort caches the parsed keys for every row, trading memory for fewer field scans.
+Ordinary and numeric sorts followed by `head` or `tail` use a bounded heap. Field sorts such as `sort -k3,3 | head -5` also use a bounded heap with `head`. Workers compare the primary field before copying a candidate. Ties use the remaining keys and then the whole line. A full field sort caches parsed keys and sorts chunks in parallel. Single-key regular files from 256 KiB to 1 GiB can use offsets into one input buffer. For lines already in tie-break order, pipec can group offsets by field and sort only the distinct fields. It checks the ordering across the entire file before writing output.
+
+Simple literal substitutions and deletions that preserve LF can share a pass with other line operations. They retain a missing final newline until a command such as `cut` or `grep` adds one.
 
 For limits up to 4,096, pipec can use one worker per MiB up to `GOMAXPROCS`. A final line count can skip ordering and trailing field projections. The count still includes a partial last record when `cut` or `sort` would have added its terminating newline.
 

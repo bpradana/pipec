@@ -192,7 +192,9 @@ func bracket(s string) (string, string, error) {
 // GNU ERE repetition can be a literal or a lazy quantifier in Go.
 var ereInterval = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^\{([0-9]+(,[0-9]*)?|,[0-9]*)\}`) })
 
-func checkERE(s string) error {
+func checkERE(s string) (string, error) {
+	var b strings.Builder
+
 	previous := false
 
 	for len(s) > 0 {
@@ -200,45 +202,55 @@ func checkERE(s string) error {
 
 		repeat := strings.ContainsRune("*?+", rune(c))
 		switch c {
-		case '[':
-			_, rest, err := bracket(s[1:])
-			if err != nil {
-				return err
+		case '\\':
+			if len(s) < 2 || !strings.ContainsRune(`\.^$*+?()[]{}|-/`, rune(s[1])) {
+				return "", fmt.Errorf("unsupported ERE escape")
 			}
+
+			b.WriteString(s[:2])
+			s = s[2:]
+		case '[':
+			class, rest, err := bracket(s[1:])
+			if err != nil {
+				return "", err
+			}
+
+			b.WriteString(class)
 
 			s = rest
 		case '{':
 			token := ereInterval().FindString(s)
 			if token == "" {
+				b.WriteByte(c)
+
 				s = s[1:]
+
 				break
 			}
 
 			if token[1] == ',' || !interval().MatchString(token[1:len(token)-1]) {
-				return fmt.Errorf("unsupported ERE interval")
+				return "", fmt.Errorf("unsupported ERE interval")
 			}
 
 			repeat = true
+
+			b.WriteString(token)
 			s = s[len(token):]
 		default:
+			b.WriteByte(c)
+
 			s = s[1:]
 		}
 
 		if repeat && previous {
-			return fmt.Errorf("stacked ERE quantifiers")
+			return "", fmt.Errorf("stacked ERE quantifiers")
 		}
 
 		previous = repeat
 	}
 
-	return nil
+	return b.String(), nil
 }
-
-// For alternatives made of word characters, no shorter match can end at
-// a word boundary inside the longest match. Keep native -wo extraction.
-var wordAlternatives = sync.OnceValue(func() *regexp.Regexp {
-	return regexp.MustCompile(`^\w+(\|\w+)*$`)
-})
 
 func grepOptions(args []string) (operation, bool, bool, error) {
 	op := operation{Kind: "grep"}
@@ -281,11 +293,14 @@ func grepOptions(args []string) (operation, bool, bool, error) {
 		if fixed {
 			pattern = regexp.QuoteMeta(pattern)
 		} else if extended {
-			if err := checkERE(pattern); err != nil {
+			var err error
+
+			pattern, err = checkERE(pattern)
+			if err != nil {
 				return op, false, false, err
 			}
 			// RE2-specific escapes and group extensions must not change ERE semantics.
-			if strings.Contains(pattern, "(?") || strings.ContainsAny(pattern, "\\") || strings.Contains(pattern, "[.") || strings.Contains(pattern, "[=") {
+			if strings.Contains(pattern, "(?") {
 				return op, false, false, fmt.Errorf("unsupported extended grep pattern")
 			}
 		} else {

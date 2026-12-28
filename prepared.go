@@ -250,7 +250,7 @@ func (s *snapshot) run(p pipeline, out *os.File) error {
 		stage := p.Stages[0]
 		// Only deterministic single-stage queries over this immutable input
 		// can share a ranking. Arbitrary jq expressions can depend on time.
-		if s.session && stage.Sink == "top" && (!stage.JSON || stage.MatchKey != "" || projection().MatchString(stage.Query)) {
+		if s.session && stage.Sink == "top" && (!stage.JSON || stage.rawSelector() || projection().MatchString(stage.Query)) {
 			key := stage
 
 			key.N, key.AllRanks, key.Labels = 0, false, nil

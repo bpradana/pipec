@@ -5,6 +5,7 @@ import (
 	"container/heap"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -69,7 +70,7 @@ func (a *accumulator) finish() error {
 	case "tail":
 		for i := range a.rows {
 			j := (a.count + uint64(i)) % uint64(len(a.rows))
-			if a.byteMode && a.unterminated && i == len(a.rows)-1 {
+			if a.unterminated && i == len(a.rows)-1 {
 				_, err := a.out.WriteString(a.rows[j])
 				return err
 			}
@@ -79,7 +80,7 @@ func (a *accumulator) finish() error {
 			}
 		}
 	case "keysort", "keyTop":
-		slices.SortFunc(a.keyed.rows, a.compareKeys)
+		parallelSort(a.keyed.rows, min(8, runtime.GOMAXPROCS(0)), a.compareKeys)
 
 		for _, row := range a.keyed.rows {
 			if _, err := a.out.WriteString(row.text); err != nil {

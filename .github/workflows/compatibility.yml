@@ -25,6 +25,7 @@ jobs:
           path: compatibility.md
       - if: github.event_name != 'pull_request'
         run: |
+          python3 -B scripts/differential.py
           for target in FuzzProjection FuzzCompatibility FuzzUnix FuzzFlatFields; do
             go test -run '^$' -fuzz "^$target$" -fuzztime 60s -parallel 3
           done

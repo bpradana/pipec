@@ -30,7 +30,7 @@ func (p plan) outputProjection() (jsonProjection, bool) {
 	}
 
 	switch {
-	case p.MatchKey != "":
+	case p.rawSelector():
 		q.path = []string{p.OutputKey}
 		q.match, q.literal, q.invert = p.MatchKey, p.MatchValue, p.NotEqual
 	case p.Raw && p.Query != "." && projection().MatchString(p.Query):

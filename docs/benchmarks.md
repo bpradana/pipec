@@ -16,6 +16,30 @@ The Docker runner tests DuckDB with both inferred and explicit schemas. In the s
 
 A live pipe limits parallel reads. A database with preloaded tables avoids parsing the file on every query. The CLI measurements cover neither scenario.
 
+## Usernames and field sorts
+
+The original top-ten workload uses `user0` through `user4095`. Those IDs fit a specialized counter. A [paired run](../bench/usernames.jsonl) measured 13.1 ms for those IDs and 37.0 ms for 4,096 name-like keys. The second workload draws from a shuffled list with a squared uniform random index, so a few names appear much more often. It took GNU tools 387.0 ms, DuckDB 92.3 ms and Miller 644.8 ms.
+
+The following [additional measurements](../bench/compatibility-results.jsonl) use the same six-CPU Docker setup, seed 127, one million rows and five shuffled rounds per workload. These are separate development runs. Times are medians in milliseconds. DuckDB uses the faster of the two schema modes.
+
+| Workload | pipec | DuckDB | GNU | jaq |
+|---|---:|---:|---:|---:|
+| Sort by user, `sort -k3,3` | 185.9 | 256.4 | 227.1 | — |
+| Same sort with `head -5` | 22.9 | 112.0 | 132.9 | — |
+| Numeric first field, `sort -k1,1n` | 92.5 | 216.5 | 131.1 | — |
+| Count whole words, ERROR or WARN | 19.8 | 83.5 | 32.6 | — |
+| Count paths ending in `.log` | 15.4 | 49.6 | 39.8 | — |
+| 256 identical literal substitutions | 64.8 | 317.0 | 8,653.4 | — |
+| Project two fields from mixed schemas | 147.1 | 187.3 | — | 2,694.5 |
+| Project two Unicode fields | 96.0 | 186.9 | — | 2,472.1 |
+| Read a nested name | 51.6 | 131.4 | — | 2,547.7 |
+
+The logs start with an increasing zero-padded row number. This favors numeric sorting and lets pipec preserve the input order within each username. The substitution test repeats `sed s/x/y/g` on lines without x. pipec collapses identical idempotent operations. Expect different timings with shuffled logs or 256 distinct edits.
+
+The first full field sort took 315.5 ms against GNU’s 261.9 ms before grouping rows already in tie-break order. The first Unicode run took 197.0 ms against DuckDB’s 185.6 ms. Validating unescaped UTF-8 in the compact scanner reduced the number of rows that needed a second parse.
+
+On macOS ARM64, the Go CPU profile identified key comparisons and partitioning as the main sorting costs. The allocation profile attributed 94% of allocated bytes to `addKeyed`. On the million-row `BenchmarkKeySort/full` fixture, switching to offsets and grouping cut time from 1,195 ms to 145 ms and allocations from 344 MB to 95 MB per operation. In a separate one-iteration run of each test binary, macOS reported peak resident memory of 245 MiB before and 107 MiB after, including fixture setup.
+
 ## GNU pipelines
 
 [![pipec ran faster than Bash on 40 of 41 workloads. Suite median 3.75×. Separate ranking trials reached 158.34×.](../bench/speedup.svg)](../bench/matrix.md)

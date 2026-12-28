@@ -89,7 +89,18 @@ pipec -i 'logs/*.log' 'grep -F ERROR | wc -l'
 pipec --gzip 'grep -F ERROR | wc -l' < app.log.gz
 ```
 
-You can repeat `-i FILE` or `--input FILE`. Glob matches expand in name order. pipec joins the input bytes without inserting newlines between files.
+You can repeat `-i FILE` or `--input FILE`. An existing filename such as `[x].log` takes priority over a glob. Matches expand in name order.
+
+The first command determines where records end. If one file ends with `pear` and the next starts with `apple`, here’s what happens.
+
+| First command | How the files meet |
+|---|---|
+| `sort`, `grep`, `cut`, `awk`, `sed`, `jq` or another line reader | pipec adds a missing LF between nonempty inputs. The two records stay separate. |
+| `cat`, `tr`, gzip or byte counting | The bytes stay together as `pearapple`, even in `cat a b \| sort`. |
+
+A failed `cat` input produces a diagnostic and processing continues with the next file. A multi-file sort uses temporary storage so a read failure cannot publish partial results.
+
+On Unix, Go can reopen closed stdin as `/dev/null` before pipec starts. Consequently `pipec sort <&-` can look like valid empty input. Actual read errors still fail the command.
 
 A filename on the first command can affect output. For a two-line file, `pipec wc -l app.log` prints the count **and the filename**. `pipec -i app.log wc -l` prints only the count.
 
@@ -145,7 +156,7 @@ The path depends on your machine. If the note says `not found`, check your `PATH
 | `--warn-external` | Also write a message to stderr each time an external stage starts |
 | `--native-only` | Reject a pipeline that requires an installed program |
 
-External programs inherit the working directory, environment and stderr. Installed `awk` and `sed` inherit your locale, so character operations follow your encoding. Other fallbacks for native command names use `LC_ALL=C`. An explicit path such as `/usr/bin/grep` forces the installed program and preserves the original locale. Use a trusted `PATH`. Programs can interpret arguments as code. Native commands can still read files and consume resources.
+External programs inherit the working directory, environment and stderr. Installed `awk`, `sed` and `sort` inherit your locale. Native sorting requires C, POSIX or C.UTF-8 collation and numeric formatting. The effective locale follows `LC_ALL`, then `LC_COLLATE` or `LC_NUMERIC`, then `LANG`. Outside those locales, installed sort handles ranking ties as well. Other fallbacks for native command names use `LC_ALL=C`. An explicit path such as `/usr/bin/grep` forces the installed program and preserves the original locale. Use a trusted `PATH`. Programs can interpret arguments as code. Native commands can still read files and consume resources.
 
 ### Verify a pipeline
 
@@ -160,6 +171,14 @@ Results match on 10000 sampled lines (status 0)
 ```
 
 **Use `verify` only with read-only commands.** It runs both versions using temporary files. It checks up to 100,000 input lines by default and reports the first differing line or exit statuses. The sample limit does not restrict files or network access by commands. Verification requires installed tools and cannot use `--native-only` or `--gzip`.
+
+The line limit applies across the input files in order. For file operands such as `sort a b`, the system command receives separate sampled files. Reference programs run in your locale.
+
+**Checking a large log?** Raise `--lines` to reach parallel paths that start at 4 or 16 MiB. A match covers only the sampled prefix.
+
+```sh
+pipec verify --lines 1000000 "cut -d' ' -f3 | sort | uniq -c | sort -rn | head -10" < access.log
+```
 
 ## Save a pipeline
 
@@ -188,7 +207,7 @@ pipec build -o count-errors 'grep -F ERROR | wc -l'
 ./count-errors < app.log
 ```
 
-`build` needs Go and an existing destination directory. The executable takes no arguments. For different inputs, redirect stdin as above. File paths supplied at build time stay in the executable.
+`build` needs Go and an existing destination directory. The executable takes no arguments. For different inputs, redirect stdin as above. The executable stores expanded `-i` paths as absolute paths. Use `-i -` for stdin. Saved native sorts recheck the locale at startup and use installed sort if required. A native-only build fails if the runtime locale needs an external stage.
 
 The build lists external dependencies. Install them wherever you run the executable. It retains `--warn-external` if specified. Keep secrets out of saved pipelines. Use `pipec emit` with the same pipeline to inspect the generated Go source.
 
@@ -279,7 +298,7 @@ A final `grep -c` can print zero and still exit with `1`. In `grep ERROR | wc -l
 
 **Check the exit status before using output.** A command can write partial results before failing. For UTF-8 JSON, use one value per line so pipec can resume on the next line after a malformed record. It reports the error and returns failure at the end. Valid multiline JSON and a leading BOM are accepted. Recovery inside a malformed multiline value is best effort.
 
-Simple lookups use the last duplicate key. Use unique keys for portable results. General queries can differ from system jq in key order, number precision or available functions.
+Identity, field lookups and simple equality selectors preserve object order, including nested objects and escaped strings. A projection like `{b,a}` emits fields in query order. The last duplicate value wins at the key’s original position. Queries such as `. + {active:true}` use installed jq. Some numeric expressions can print `1.0` as `1`.
 
 ## Help and shell integration
 

@@ -13,7 +13,7 @@ func nativeName(name string) bool { return slices.Contains(nativeNames, name) }
 
 // awk and sed scripts can depend on the caller's character encoding.
 func useCLocale(name string) bool {
-	return name != "awk" && name != "sed" && nativeName(name)
+	return name != "sort" && name != "awk" && name != "sed" && nativeName(name)
 }
 
 // Normalize only recognized combinations. Preserve the original argv for fallback.
@@ -191,6 +191,10 @@ func canonical(a []string) []string {
 }
 
 func splitFiles(a []string) ([]string, []string) {
+	if a[0] == "tail" && len(a) > 1 && strings.HasPrefix(a[1], "+") {
+		return a, nil
+	}
+
 	n := len(a)
 	switch a[0] {
 	case "grep":

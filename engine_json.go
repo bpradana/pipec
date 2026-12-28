@@ -16,6 +16,9 @@ import (
 	"github.com/valyala/fastjson"
 )
 
+var simpleIterator = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^\.([A-Za-z_][A-Za-z_0-9]*)?\[\](?:\s*\|\s*\.([A-Za-z_][A-Za-z_0-9]*))?$`)
+})
 var projection = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^(?:\.|(?:\.[A-Za-z_][A-Za-z_0-9]*)+)$`) })
 
 // Reuse one replay buffer for decoder read-ahead. Nesting MultiReaders here
@@ -62,6 +65,10 @@ func (s *jsonStream) recover(decoder *json.Decoder) error {
 	}
 }
 
+func (p plan) rawSelector() bool {
+	return p.Raw && p.MatchKey != "" && p.OutputKey != ""
+}
+
 func lastField(obj *fastjson.Value, key string) *fastjson.Value {
 	var result *fastjson.Value
 
@@ -104,9 +111,8 @@ func (a *accumulator) readJSON(reader *bufio.Reader) (int, error) {
 		path = strings.Split(a.Query[1:], ".")
 	}
 
-	fast := len(a.ObjectFields) > 0 || direct || a.MatchKey != "" || len(a.ArrayFields) > 0
-
-	var array []byte
+	iterator := simpleIterator().FindStringSubmatch(a.Query)
+	fast := len(a.ObjectFields) > 0 || direct || a.MatchKey != "" || len(a.ArrayFields) > 0 || iterator != nil
 
 	decoder := json.NewDecoder(stream)
 	decoder.UseNumber()
@@ -146,91 +152,19 @@ func (a *accumulator) readJSON(reader *bufio.Reader) (int, error) {
 
 			continue
 		}
-		// Escaped strings must be decoded and emitted with consistent spelling.
-		if fast && bytes.IndexByte(raw, '\\') < 0 {
-			if obj, e := parser.ParseBytes(raw); e == nil {
-				if direct {
-					value := obj
-					for _, key := range path {
-						if value == nil || value.Type() != fastjson.TypeObject {
-							value = nil
-							break
-						}
-
-						value = lastField(value, key)
-					}
-
-					if value != nil {
-						if a.Raw && value.Type() == fastjson.TypeString {
-							err = a.rawString(value.GetStringBytes())
-						} else {
-							err = a.emitJSON(value.MarshalTo(nil))
-						}
-
-						if err != nil {
-							return status, err
-						}
-
-						continue
-					}
-				} else if len(a.ObjectFields) > 0 {
-					if obj.Type() == fastjson.TypeObject {
-						array = append(array[:0], '{')
-
-						for i, name := range a.ObjectFields {
-							if i > 0 {
-								array = append(array, ',')
-							}
-
-							array = append(array, '"')
-							array = append(array, name...)
-
-							array = append(array, '"', ':')
-							if v := lastField(obj, name); v != nil {
-								array = v.MarshalTo(array)
-							} else {
-								array = append(array, "null"...)
-							}
-						}
-
-						array = append(array, '}')
-						if err := a.emitJSON(array); err != nil {
-							return status, err
-						}
-
-						continue
-					}
-				} else if len(a.ArrayFields) > 0 {
-					if obj.Type() == fastjson.TypeObject {
-						var ok bool
-
-						array, ok = projectArray(array[:0], obj, a.ArrayFields)
-						if ok {
-							if err := a.emitJSON(array); err != nil {
-								return status, err
-							}
-
-							continue
-						}
-					}
-				} else if obj.Type() == fastjson.TypeObject {
-					v := lastField(obj, a.MatchKey)
-					if (v != nil && v.Type() == fastjson.TypeString && string(v.GetStringBytes()) == a.MatchValue) == a.NotEqual {
-						continue
-					}
-
-					if val := lastField(obj, a.OutputKey); val != nil && val.Type() == fastjson.TypeString {
-						if err := a.rawString(val.GetStringBytes()); err != nil {
-							return status, err
-						}
-
-						continue
-					}
-				}
-			}
-		}
 
 		if fast {
+			if obj, e := parser.ParseBytes(raw); e == nil {
+				handled, e := a.orderedQuery(obj, path, iterator)
+				if e != nil {
+					return status, e
+				}
+
+				if handled {
+					continue
+				}
+			}
+
 			d := json.NewDecoder(bytes.NewReader(raw))
 			d.UseNumber()
 
@@ -388,28 +322,176 @@ func (a *accumulator) rawString(b []byte) error {
 	}
 }
 
-// For simple string fields the raw representation is already compact JSON.
-// Delegate other types and escaped values to gojq for its formatting rules.
-func projectArray(dst []byte, obj *fastjson.Value, fields []string) ([]byte, bool) {
-	dst = append(dst, '[')
+// Visit keys in source order. Duplicate keys replace their first value in place.
+func orderedFields(obj *fastjson.Value) ([]string, map[string]*fastjson.Value) {
+	var keys []string
+
+	values := make(map[string]*fastjson.Value)
+
+	obj.GetObject().Visit(func(key []byte, v *fastjson.Value) {
+		if values[string(key)] == nil {
+			keys = append(keys, string(key))
+		}
+
+		values[string(key)] = v
+	})
+
+	return keys, values
+}
+
+func appendOrdered(dst []byte, v *fastjson.Value) []byte {
+	if v == nil {
+		return append(dst, "null"...)
+	}
+
+	switch v.Type() {
+	case fastjson.TypeString:
+		b, _ := gojq.Marshal(string(v.GetStringBytes()))
+		return append(dst, b...)
+	case fastjson.TypeArray:
+		dst = append(dst, '[')
+
+		for i, item := range v.GetArray() {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+
+			dst = appendOrdered(dst, item)
+		}
+
+		return append(dst, ']')
+	case fastjson.TypeObject:
+		keys, values := orderedFields(v)
+
+		dst = append(dst, '{')
+
+		for i, key := range keys {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+
+			b, _ := gojq.Marshal(key)
+			dst = append(dst, b...)
+			dst = appendOrdered(append(dst, ':'), values[key])
+		}
+
+		return append(dst, '}')
+	default:
+		return v.MarshalTo(dst)
+	}
+}
+
+func (a *accumulator) emitOrdered(v *fastjson.Value) error {
+	if a.Raw && v != nil && v.Type() == fastjson.TypeString {
+		return a.rawString(v.GetStringBytes())
+	}
+
+	return a.emitJSON(appendOrdered(nil, v))
+}
+
+func (a *accumulator) orderedQuery(obj *fastjson.Value, path, iterator []string) (bool, error) {
+	if iterator != nil && iterator[1] != "" {
+		path = iterator[1:2]
+	}
+
+	for _, key := range path {
+		if obj == nil || obj.Type() == fastjson.TypeNull {
+			break
+		}
+
+		if obj.Type() != fastjson.TypeObject {
+			return false, nil
+		}
+
+		obj = lastField(obj, key)
+	}
+
+	if iterator != nil {
+		if obj == nil {
+			return false, nil
+		}
+
+		var items []*fastjson.Value
+
+		switch obj.Type() {
+		case fastjson.TypeArray:
+			items = obj.GetArray()
+		case fastjson.TypeObject:
+			keys, values := orderedFields(obj)
+			for _, k := range keys {
+				items = append(items, values[k])
+			}
+		default:
+			return false, nil
+		}
+
+		if iterator[2] != "" {
+			for _, item := range items {
+				if item.Type() != fastjson.TypeObject {
+					return false, nil
+				}
+			}
+		}
+
+		for _, item := range items {
+			if iterator[2] != "" {
+				item = lastField(item, iterator[2])
+			}
+
+			if err := a.emitOrdered(item); err != nil {
+				return true, err
+			}
+		}
+
+		return true, nil
+	}
+
+	if a.MatchKey != "" {
+		if obj.Type() != fastjson.TypeObject {
+			return false, nil
+		}
+
+		v := lastField(obj, a.MatchKey)
+		if (v != nil && v.Type() == fastjson.TypeString && string(v.GetStringBytes()) == a.MatchValue) == a.NotEqual {
+			return true, nil
+		}
+
+		if a.OutputKey != "" {
+			obj = lastField(obj, a.OutputKey)
+		}
+	}
+
+	fields := a.ArrayFields
+	start, end := byte('['), byte(']')
+
+	if len(a.ObjectFields) > 0 {
+		fields = a.ObjectFields
+		start, end = '{', '}'
+	}
+
+	if len(fields) == 0 {
+		return true, a.emitOrdered(obj)
+	}
+
+	if obj.Type() != fastjson.TypeObject {
+		return false, nil
+	}
+
+	dst := []byte{start}
 
 	for i, name := range fields {
 		if i > 0 {
 			dst = append(dst, ',')
 		}
 
-		v := lastField(obj, name)
-		if v == nil {
-			dst = append(dst, "null"...)
-			continue
+		if start == '{' {
+			dst = append(dst, '"')
+			dst = append(dst, name...)
+			dst = append(dst, '"', ':')
 		}
 
-		if v.Type() != fastjson.TypeString {
-			return dst, false
-		}
-
-		dst = v.MarshalTo(dst)
+		dst = appendOrdered(dst, lastField(obj, name))
 	}
 
-	return append(dst, ']'), true
+	return true, a.emitJSON(append(dst, end))
 }

@@ -15,7 +15,7 @@ import (
 func (a *accumulator) stream(f *os.File) error {
 	switch a.Sink {
 	case "gzip":
-		z, err := gzip.NewReader(f)
+		z, err := gzip.NewReader(flushReader{f, a.out})
 		if err != nil {
 			return err
 		}
@@ -26,24 +26,6 @@ func (a *accumulator) stream(f *os.File) error {
 		}
 
 		return z.Close()
-	case "sed":
-		in := a.reader(f)
-		for {
-			line, err := in.ReadBytes('\n')
-			if len(line) > 0 {
-				if _, e := a.out.Write(bytes.Replace(line, []byte(a.Mode), []byte(a.Separator), a.N)); e != nil {
-					return e
-				}
-			}
-
-			if err == io.EOF {
-				return nil
-			}
-
-			if err != nil {
-				return err
-			}
-		}
 	case "context":
 		return a.contextGrep(f)
 	}
@@ -58,8 +40,10 @@ func (a *accumulator) stream(f *os.File) error {
 	inWord := false
 
 	buf := make([]byte, 64<<10)
+
+	reader := flushReader{f, a.out}
 	for {
-		n, err := f.Read(buf)
+		n, err := reader.Read(buf)
 		if a.Sink == "delete" {
 			out := buf[:0]
 			for _, b := range buf[:n] {
