@@ -7,9 +7,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: python3 -B scripts/check_test_safety.py
       - uses: jdx/mise-action@v2
       - run: mise run check
       - run: mise run race
+      - run: python3 -B bench/performance.py --runs 1 --scale tiny
+      - run: python3 -B bench/scale.py --rows 1000 --runs 1
+      - run: python3 -B bench/challenge.py --bytes 5000000 --rows 110000 --runs 1
       - run: go mod verify && go mod tidy && git diff --exit-code -- go.mod go.sum
       - run: ROWS=20000 RUNS=1 mise run bench
       - run: SMOKE=1 RUNS=1 mise run bench-full

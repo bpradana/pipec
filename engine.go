@@ -27,22 +27,25 @@ type pipeline struct {
 	Memory        int64
 }
 type plan struct {
-	ObjectFields                           []string
-	NotEqual                               bool
-	maxKeys                                int
-	failed                                 *atomic.Bool
-	stats                                  *stageStats
-	internal                               bool
-	Mode                                   string
-	Pretty, CLocale                        bool
-	ArrayFields                            []string
-	N                                      int
-	CheckMatches                           bool
-	Args, Labels                           []string
-	Query, MatchKey, MatchValue, OutputKey string
-	JSON, Raw                              bool
-	Ops                                    []operation
-	Sink                                   string
+	scratch                                     *[][]uint32
+	mapped                                      []byte
+	retain                                      *ranking
+	ObjectFields                                []string
+	NotEqual                                    bool
+	maxKeys                                     int
+	failed                                      *atomic.Bool
+	stats                                       *stageStats
+	internal                                    bool
+	Mode                                        string
+	Pretty, CLocale                             bool
+	ArrayFields                                 []string
+	N                                           int
+	CheckMatches, CountRecords, LastK, AllRanks bool
+	Args, Labels                                []string
+	Query, MatchKey, MatchValue, OutputKey      string
+	JSON, Raw                                   bool
+	Ops                                         []operation
+	Sink                                        string
 }
 type operation struct {
 	Kind, Pattern      string
@@ -222,6 +225,7 @@ func supervise(stages []plan, input, output *os.File) int {
 }
 
 type accumulator struct {
+	dense   ranking
 	packed  []uint64
 	workers int
 	runs    *frequencyRuns
@@ -229,6 +233,7 @@ type accumulator struct {
 	out                *bufio.Writer
 	count              uint64
 	keys               map[string]uint64
+	totals             []uint64
 	limit              int
 	patterns           []matcher
 	buffers            [][]byte
@@ -265,7 +270,7 @@ func (s plan) run(input *os.File, output *os.File) (status int) {
 		return 0
 	}
 
-	a.numbers.reverse = strings.Contains(s.Mode, "r")
+	a.numbers.reverse = strings.Contains(s.Mode, "r") != s.LastK
 
 	a.byteMode = !s.JSON
 	for _, op := range s.Ops {
@@ -321,12 +326,19 @@ func (s plan) run(input *os.File, output *os.File) (status int) {
 
 	var err error
 
-	if s.JSON {
-		if st, e := input.Stat(); e == nil && st.Mode().IsRegular() && st.Size() > 1<<20 && s.Sink != "head" {
-			a.workers = min(8, runtime.GOMAXPROCS(0))
-		}
+	if done, e := a.denseTop(input); done || e != nil {
+		err = e
+	} else if s.JSON {
+		var counted bool
 
-		status, err = a.readJSON(a.reader(input))
+		counted, err = a.reduceJSONFile(input)
+		if !counted && err == nil {
+			if st, e := input.Stat(); e == nil && st.Mode().IsRegular() && st.Size() > 1<<20 && s.Sink != "head" {
+				a.workers = min(8, runtime.GOMAXPROCS(0))
+			}
+
+			status, err = a.readJSON(a.reader(input))
+		}
 	} else {
 		err = a.readFile(input)
 	}
@@ -358,18 +370,42 @@ func (s plan) run(input *os.File, output *os.File) (status int) {
 func (a *accumulator) readText(in *bufio.Reader) error {
 	if a.Sink == "count" && a.byteMode {
 		// ASCII translation leaves newline bytes untouched.
-		buf := make([]byte, 128<<10)
-		for {
-			n, err := in.Read(buf)
-			a.count += uint64(bytes.Count(buf[:n], []byte{'\n'}))
+		var partial bool
 
+		for {
+			if _, err := in.Peek(1); err != nil {
+				if err == io.EOF {
+					if partial && a.CountRecords {
+						a.count++
+					}
+
+					return nil
+				}
+
+				return err
+			}
+
+			block, _ := in.Peek(in.Buffered())
+			partial = block[len(block)-1] != '\n'
+			a.count += uint64(bytes.Count(block, []byte{'\n'}))
+			_, _ = in.Discard(len(block))
+		}
+	}
+
+	if a.Sink == "count" && len(a.Ops) == 1 {
+		op := a.Ops[0]
+		if op.Kind == "grep" && !op.Regex && !op.Word && !op.Only && !op.Number {
+			return a.countLiteral(in, op)
+		}
+	}
+
+	if len(a.Ops) > 1 {
+		if err := a.prioritizeFilters(in); err != nil {
 			if err == io.EOF {
 				return nil
 			}
 
-			if err != nil {
-				return err
-			}
+			return err
 		}
 	}
 
@@ -463,7 +499,8 @@ func fields(line []byte, op operation, buf []byte) []byte {
 }
 
 func (a *accumulator) consume(line []byte) error {
-	for i, op := range a.Ops {
+	for i := range a.Ops {
+		op := &a.Ops[i]
 		if op.Kind == "tr" {
 			// JSON projections can borrow parser storage. Translate a private copy.
 			if a.JSON {
@@ -479,7 +516,7 @@ func (a *accumulator) consume(line []byte) error {
 		if op.Kind == "cut" {
 			if len(op.Ranges) > 0 {
 				if bytes.IndexByte(line, op.Delim) >= 0 {
-					a.buffers[i] = rangeFields(line, op, a.buffers[i][:0])
+					a.buffers[i] = rangeFields(line, *op, a.buffers[i][:0])
 					line = a.buffers[i]
 				}
 			} else if len(op.Fields) == 1 {
@@ -490,7 +527,7 @@ func (a *accumulator) consume(line []byte) error {
 					continue
 				}
 
-				a.buffers[i] = fields(line, op, a.buffers[i][:0])
+				a.buffers[i] = fields(line, *op, a.buffers[i][:0])
 				line = a.buffers[i]
 			}
 
@@ -507,7 +544,7 @@ func (a *accumulator) consume(line []byte) error {
 		} else if op.Regex {
 			match = a.patterns[i].match(line)
 		} else {
-			match = bytes.Contains(line, []byte(op.Pattern))
+			match = containsLiteral(line, []byte(op.Pattern))
 		}
 
 		if op.Number {
@@ -549,7 +586,7 @@ func (a *accumulator) consume(line []byte) error {
 
 	a.emitted = true
 	switch a.Sink {
-	case "numeric", "numericTop":
+	case "numeric", "numericTop", "lexTop":
 		a.addNumber(line)
 	case "sort":
 		a.rows = append(a.rows, string(line))
@@ -584,11 +621,7 @@ func (a *accumulator) consume(line []byte) error {
 			return nil
 		}
 
-		if a.limit > 0 && len(a.keys) >= a.limit && a.keys[string(line)] == 0 {
-			return errors.New("distinct key limit exceeded")
-		}
-
-		a.keys[string(line)]++
+		return a.incrementKey(line)
 	default:
 		if _, err := a.out.Write(line); err != nil {
 			return err
@@ -629,4 +662,21 @@ func (r flushReader) Read(p []byte) (int, error) {
 
 func (a *accumulator) reader(input io.Reader) *bufio.Reader {
 	return bufio.NewReaderSize(flushReader{input, a.out}, 256<<10)
+}
+
+func (a *accumulator) incrementKey(line []byte) error {
+	// Repeated keys borrow the input bytes and update an existing counter.
+	if id := a.keys[string(line)]; id != 0 {
+		a.totals[id-1]++
+		return nil
+	}
+
+	if a.limit > 0 && len(a.keys) >= a.limit {
+		return errors.New("distinct key limit exceeded")
+	}
+
+	a.totals = append(a.totals, 1)
+	a.keys[string(line)] = uint64(len(a.totals))
+
+	return nil
 }

@@ -48,6 +48,9 @@ func TestUnix(t *testing.T) {
 
 				return data
 			}
+
+			requireReference(t, tc.src)
+
 			want := execute(exec.Command("bash", "-c", tc.src))
 
 			got := execute(exec.Command(out))

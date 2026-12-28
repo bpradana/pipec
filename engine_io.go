@@ -164,6 +164,34 @@ func (p pipeline) execute(input, output *os.File) int {
 		p.Stages[i].maxKeys = p.MaxKeys
 	}
 
+	if !p.Stats && len(p.Stages) == 2 {
+		// A compact field followed by raw identity is equivalent to a
+		// direct raw projection on flat string objects. Keep both stages
+		// intact for streams, escaped values and normal error recovery.
+		first, last := p.Stages[0], p.Stages[1]
+		if first.JSON && !first.Raw && !first.Pretty && first.Sink == "" && len(first.Ops) == 0 &&
+			projection.MatchString(first.Query) && last.JSON && last.Raw && last.Query == "." &&
+			last.Sink == "count" && len(last.Ops) == 0 {
+			first.Raw = true
+			first.Sink = "count"
+			a := accumulator{plan: first}
+
+			ok, err := a.reduceJSONFile(input)
+			if err == nil && ok {
+				_, err = fmt.Fprintln(output, a.count)
+			}
+
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "pipec:", err)
+				return 1
+			}
+
+			if ok {
+				return 0
+			}
+		}
+	}
+
 	if !p.Stats && len(p.Stages) == 1 && len(p.Stages[0].Args) == 0 {
 		return p.Stages[0].run(input, output)
 	}

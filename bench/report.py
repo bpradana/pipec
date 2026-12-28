@@ -9,7 +9,23 @@ def median(case, mode, column=0):
     return statistics.median(sample[column] for sample in case["samples"][mode])
 
 
-def report(data):
+def challenge_rows(matrix):
+    path = matrix.with_name("challenge-results.jsonl")
+    if not path.exists():
+        return []
+    labels = {"ips": "Top five IPs", "requests": "Top ten requests", "errors": "All error paths"}
+    rows = []
+    for line in path.read_text().splitlines():
+        entry = json.loads(line)
+        if "case" in entry:
+            samples = entry["samples_ms"]
+            bash = statistics.median(samples["bash"])
+            direct = statistics.median(samples["pipec"])
+            rows.append((labels[entry["case"]], bash, direct, bash / direct))
+    return rows
+
+
+def report(data, extra=()):
     cases = data["cases"]
     print("# End-to-end pipeline benchmark\n")
     if data["smoke"]:
@@ -31,6 +47,17 @@ def report(data):
         print(f"- {name} was faster than Bash on {wins} of {len(cases)} cases.")
     print("\nThese counts describe this test matrix. They do not predict the mix of jobs on another system. "
           "See [methodology](README.md#expanded-suite) and [raw samples](matrix.json).\n")
+    if extra:
+        print("## Unpipe screenshot workloads\n")
+        print("These separate synthetic trials compare fresh pipec processes with Bash. "
+              "The 41-workload statistics exclude these trials. "
+              "See [inputs and session timings](README.md#unpipe-screenshot-workloads) "
+              "and [raw samples](challenge-results.jsonl).\n")
+        print("| Workload | Bash | pipec | Speedup |")
+        print("| --- | ---: | ---: | ---: |")
+        for label, bash, direct, ratio in extra:
+            print(f"| {label} | {bash:,.2f} ms | {direct:.2f} ms | {ratio:.2f}× |")
+        print()
     print("## Wall time\n")
     print("| Case | MiB | Unix | Direct | Direct speedup | Binary | Binary speedup | Serial | Build |")
     print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
@@ -56,4 +83,5 @@ def report(data):
 
 
 if __name__ == "__main__":
-    report(json.loads(Path(sys.argv[1]).read_text()))
+    matrix = Path(sys.argv[1])
+    report(json.loads(matrix.read_text()), challenge_rows(matrix))

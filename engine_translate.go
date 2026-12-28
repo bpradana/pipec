@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"io"
 	"os"
 )
@@ -28,9 +29,23 @@ func translate(data []byte, base byte) {
 		table = &lowercase
 	}
 
-	for len(data) >= 4 {
-		data[0], data[1], data[2], data[3] = table[data[0]], table[data[1]], table[data[2]], table[data[3]]
-		data = data[4:]
+	// Compare eight independent seven-bit lanes against 'a' and 'z'.
+	// Neither addition can carry across bytes. Suppress high-bit input
+	// lanes so arbitrary binary data and UTF-8 pass through unchanged.
+	const ones uint64 = 0x0101010101010101
+
+	var target uint64
+	if base == 'a' {
+		target = ones * 0x20
+	}
+
+	for len(data) >= 8 {
+		word := binary.LittleEndian.Uint64(data)
+		folded := (word & (ones * 0x7f)) | ones*0x20
+		letters := (folded + ones*0x1f) &^ (folded + ones*0x05) &^ word & (ones * 0x80)
+		word ^= (word ^ target) & (letters >> 2)
+		binary.LittleEndian.PutUint64(data, word)
+		data = data[8:]
 	}
 
 	for i, b := range data {

@@ -42,3 +42,17 @@ func TestTop(t *testing.T) {
 		t.Fatalf("wrong ranking: %q", got)
 	}
 }
+
+func TestFullRanking(t *testing.T) {
+	const query = "sort | uniq -c | sort -rn"
+
+	p, err := parse(query, false)
+	if err != nil || len(p.Stages) != 1 || !p.Stages[0].AllRanks {
+		t.Fatalf("expected one full ranking stage: %v %v", p, err)
+	}
+
+	got := execute(t, compile(t, query), "z\nx\ny\nz\n", 0)
+	if got != "      2 z\n      1 y\n      1 x\n" {
+		t.Fatalf("wrong ranking: %q", got)
+	}
+}

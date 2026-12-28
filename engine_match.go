@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"regexp"
 	"regexp/syntax"
 	"unicode"
@@ -124,6 +125,10 @@ func (m matcher) match(line []byte) bool {
 		if m.fold {
 			pos = foldIndex(line, part)
 		} else {
+			if i == len(m.parts)-1 {
+				return containsLiteral(line, part)
+			}
+
 			pos = bytes.Index(line, part)
 		}
 
@@ -146,4 +151,26 @@ func foldIndex(line, part []byte) int {
 	}
 
 	return -1
+}
+
+// Compare eight candidate starts per iteration. OR the differences for each
+// byte of the pattern, then test for a zero lane (an exact match).
+func containsLiteral(line, pattern []byte) bool {
+	if len(pattern) != 3 || len(line) < 10 {
+		return bytes.Contains(line, pattern)
+	}
+
+	const ones uint64 = 0x0101010101010101
+
+	x, y, z := uint64(pattern[0])*ones, uint64(pattern[1])*ones, uint64(pattern[2])*ones
+	for len(line) >= 10 {
+		diff := (binary.LittleEndian.Uint64(line) ^ x) | (binary.LittleEndian.Uint64(line[1:]) ^ y) | (binary.LittleEndian.Uint64(line[2:]) ^ z)
+		if (diff-ones) & ^diff & (ones<<7) != 0 {
+			return true
+		}
+
+		line = line[8:]
+	}
+
+	return bytes.Contains(line, pattern)
 }

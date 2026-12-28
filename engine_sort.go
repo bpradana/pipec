@@ -35,17 +35,24 @@ func decimal(s string) (negative bool, whole, fraction string) {
 }
 
 func (a *accumulator) finish() error {
+	a.restoreCounts()
+
 	if a.packed != nil {
 		return a.writePacked()
 	}
 
 	switch a.Sink {
 	case "top":
+		if a.dense != nil {
+			slices.SortFunc(a.dense, compareRank)
+			return a.writeRanks(a.dense)
+		}
+
 		return a.writeTop()
 	case "count":
 		_, err := fmt.Fprintln(a.out, a.count)
 		return err
-	case "numeric", "numericTop":
+	case "numeric", "numericTop", "lexTop":
 		return a.writeNumbers()
 	case "uniq":
 		return a.writeGroup()
@@ -122,14 +129,21 @@ func (h *ranking) Pop() any {
 }
 
 func (a *accumulator) writeTop() error {
-	if a.N == 0 {
+	limit := a.N
+	if a.AllRanks || a.retain != nil && len(a.keys) <= 100_000 {
+		limit = len(a.keys)
+	}
+
+	if limit == 0 {
 		return nil
 	}
 
-	h := make(ranking, 0, min(a.N, len(a.keys)))
+	h := make(ranking, 0, min(limit, len(a.keys)))
 	for key, n := range a.keys {
 		candidate := rank{key, n}
-		if len(h) < a.N {
+		if limit >= len(a.keys) {
+			h = append(h, candidate)
+		} else if len(h) < limit {
 			heap.Push(&h, candidate)
 		} else if compareRank(candidate, h[0]) > 0 {
 			h[0] = candidate
@@ -139,8 +153,30 @@ func (a *accumulator) writeTop() error {
 
 	slices.SortFunc(h, compareRank)
 
+	if a.retain != nil && len(h) == len(a.keys) && len(h) <= 100_000 {
+		remaining := 4 << 20
+		for _, r := range h {
+			remaining -= len(r.key)
+			if remaining < 0 {
+				break
+			}
+		}
+
+		if remaining >= 0 {
+			*a.retain = h
+		}
+	}
+
+	return a.writeRanks(h)
+}
+
+func (a *accumulator) writeRanks(h ranking) error {
+	if !a.AllRanks && a.N < len(h) {
+		h = h[len(h)-a.N:]
+	}
+
 	for i := len(h) - 1; i >= 0; i-- {
-		if _, err := fmt.Fprintf(a.out, "%7d %s\n", h[i].count, h[i].key); err != nil {
+		if err := writeFrequency(a.out, h[i].key, h[i].count); err != nil {
 			return err
 		}
 	}

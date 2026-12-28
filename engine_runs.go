@@ -41,8 +41,15 @@ func (a *accumulator) addFrequency(line []byte) {
 		orderKeys(r.batch)
 
 		if duplicateHeavy(r.batch) {
-			for _, key := range r.batch {
-				a.keys[key]++
+			for i := 0; i < len(r.batch); {
+				j := i + 1
+				for j < len(r.batch) && r.batch[j] == r.batch[i] {
+					j++
+				}
+
+				a.totals = append(a.totals, uint64(j-i))
+				a.keys[r.batch[i]] = uint64(len(a.totals))
+				i = j
 			}
 
 			a.runs = nil
@@ -267,4 +274,18 @@ func (r *frequencyRuns) write(out *bufio.Writer, unique bool) error {
 	}
 
 	return nil
+}
+
+// In the accumulation phase keys map to one-based counter slots. Convert
+// once before merging partitions or emitting the final aggregate.
+func (a *accumulator) restoreCounts() {
+	if a.totals == nil {
+		return
+	}
+
+	for key, id := range a.keys {
+		a.keys[key] = a.totals[id-1]
+	}
+
+	a.totals = nil
 }

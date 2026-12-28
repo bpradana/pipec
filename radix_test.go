@@ -197,3 +197,21 @@ func BenchmarkShuffledSort(b *testing.B) {
 		})
 	}
 }
+
+func TestParallelRadix(t *testing.T) {
+	rng := rand.New(rand.NewPCG(5, 7))
+
+	for _, mask := range []uint64{0, 1, 0xff0000, 0xffffffffffffffff} {
+		keys := make([]uint64, 10003)
+		for i := range keys {
+			keys[i] = rng.Uint64() & mask
+		}
+
+		want := slices.Clone(keys)
+		slices.Sort(want)
+
+		if !slices.Equal(parallelRadix(keys, 6), want) {
+			t.Fatalf("mask %x", mask)
+		}
+	}
+}

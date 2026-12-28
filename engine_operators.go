@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 )
 
@@ -94,12 +93,12 @@ func compareNumber(a, b numericRow) int {
 		return 1
 	}
 
-	n := cmp.Or(cmp.Compare(len(a.whole), len(b.whole)), strings.Compare(a.whole, b.whole), strings.Compare(a.fraction, b.fraction))
+	n := cmp.Or(cmp.Compare(len(a.whole), len(b.whole)), cmp.Compare(a.whole, b.whole), cmp.Compare(a.fraction, b.fraction))
 	if a.negative {
 		n = -n
 	}
 
-	return cmp.Or(n, strings.Compare(a.text, b.text))
+	return cmp.Or(n, cmp.Compare(a.text, b.text))
 }
 
 type numberHeap struct {
@@ -124,11 +123,31 @@ func (h *numberHeap) Pop() any          { n := h.Len() - 1; x := h.rows[n]; h.ro
 func (a *accumulator) addNumber(line []byte) {
 	h := &a.numbers
 
+	// With no numeric components the same heap compares only the original bytes.
+	if a.Sink == "lexTop" {
+		if a.N > 0 && (h.Len() < a.N || h.compare(numericRow{text: string(line)}, h.rows[0]) < 0) {
+			a.offerNumber(numericRow{text: string(line)})
+		}
+
+		return
+	}
+
+	// Compare borrowed bytes before copying a candidate into the retained heap.
+	if a.Sink == "numericTop" && (a.N == 0 || h.Len() == a.N && h.compare(numberRow(string(line)), h.rows[0]) >= 0) {
+		return
+	}
+
 	row := numberRow(string(line))
 	if a.Sink == "numeric" {
 		h.rows = append(h.rows, row)
 		return
 	}
+
+	a.offerNumber(row)
+}
+
+func (a *accumulator) offerNumber(row numericRow) {
+	h := &a.numbers
 
 	if h.Len() < a.N {
 		heap.Push(h, row)
@@ -167,6 +186,11 @@ func (h numberHeap) sort(workers int) {
 }
 
 func (a *accumulator) writeNumbers() error {
+	// Tail selected in reverse order, but output follows the requested sort.
+	if a.LastK {
+		a.numbers.reverse = !a.numbers.reverse
+	}
+
 	a.numbers.sort(min(8, runtime.GOMAXPROCS(0)))
 
 	for _, row := range a.numbers.rows {

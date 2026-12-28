@@ -37,9 +37,22 @@ func (a *accumulator) readFile(f *os.File) error {
 	serial := func() error { return a.readText(a.reader(f)) }
 
 	packable := len(a.Ops) == 0 && (a.Sink == "numeric" || a.Sink == "freq" || a.Sink == "unique")
-	ordered := a.Sink == "head" && a.N >= 65536 && !a.byteMode
 
-	reducible := a.Sink == "count" || a.Sink == "freq" || a.Sink == "unique" || a.Sink == "top"
+	ordered := a.Sink == "head" && a.N >= 65536 && !a.byteMode
+	if a.Sink == "" && !a.byteMode {
+		ordered = true
+
+		for _, op := range a.Ops {
+			if op.Number || op.Only {
+				ordered = false
+				break
+			}
+		}
+	}
+
+	bounded := (a.Sink == "numericTop" || a.Sink == "lexTop") && a.N <= 4096
+
+	reducible := bounded || a.Sink == "count" || a.Sink == "freq" || a.Sink == "unique" || a.Sink == "top"
 	if a.limit != 0 || !packable && !ordered && !reducible {
 		return serial()
 	}
@@ -74,7 +87,12 @@ func (a *accumulator) readFile(f *os.File) error {
 		return serial()
 	}
 
-	workers := min(runtime.GOMAXPROCS(0), 8, int(size/chunkBytes))
+	chunk := int64(chunkBytes)
+	if bounded {
+		chunk = 1 << 20
+	}
+
+	workers := min(runtime.GOMAXPROCS(0), int(size/chunk))
 	if workers < 2 {
 		return serial()
 	}
@@ -111,6 +129,7 @@ func (a *accumulator) readFile(f *os.File) error {
 		group.Go(func() {
 			part := &parts[i]
 			part.plan = a.plan
+			part.numbers.reverse = a.numbers.reverse
 
 			part.byteMode = a.byteMode
 			if a.runs != nil {
@@ -125,8 +144,15 @@ func (a *accumulator) readFile(f *os.File) error {
 			}
 
 			reader := io.NewSectionReader(f, bounds[i], bounds[i+1]-bounds[i])
-			errs[i] = part.readText(bufio.NewReaderSize(reader, 256<<10))
+
+			bufferSize := 256 << 10
+			if reader.Size() >= 8<<20 && len(a.Ops) <= 1 {
+				bufferSize = 1 << 20
+			}
+
+			errs[i] = part.readText(bufio.NewReaderSize(reader, bufferSize))
 			part.finishRuns()
+			part.restoreCounts()
 		})
 	}
 
@@ -155,6 +181,10 @@ func (a *accumulator) readFile(f *os.File) error {
 		a.emitted = a.emitted || part.emitted
 
 		a.count += part.count
+		for _, row := range part.numbers.rows {
+			a.offerNumber(row)
+		}
+
 		if part.runs != nil {
 			a.runs.runs = append(a.runs.runs, part.runs.runs...)
 		}
@@ -173,7 +203,7 @@ func (a *accumulator) readFile(f *os.File) error {
 	return err
 }
 
-// Filtered head queries must preserve order. Limit speculative work to one
+// Filters, projections and head queries must preserve order. Limit speculative work to one
 // window of chunks. Each worker emits at most the remaining record count.
 func (a *accumulator) readOrdered(f *os.File, start, end int64, workers int) error {
 	const window = 2 << 20
@@ -222,7 +252,7 @@ func (a *accumulator) readOrdered(f *os.File, start, end int64, workers int) err
 			}
 
 			block := buffers[i].Bytes()
-			if counts[i] > a.N {
+			if a.Sink == "head" && counts[i] > a.N {
 				rest := block
 				for range a.N {
 					rest = rest[bytes.IndexByte(rest, '\n')+1:]
@@ -233,6 +263,11 @@ func (a *accumulator) readOrdered(f *os.File, start, end int64, workers int) err
 
 			if _, err := a.out.Write(block); err != nil {
 				return err
+			}
+
+			if a.Sink != "head" {
+				a.emitted = a.emitted || len(block) > 0
+				continue
 			}
 
 			a.N -= counts[i]

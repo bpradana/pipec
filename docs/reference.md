@@ -20,6 +20,10 @@ With multiple arguments the calling shell handles quoting. Each argument equal t
 | Command | Behavior |
 | --- | --- |
 | `pipec [run]` | Read stdin or the specified files and execute |
+| `pipec prepare FILE -o SNAPSHOT` | Create an indexed copy of a stable input file |
+| `pipec --prepared SNAPSHOT PIPELINE` | Run a native pipeline against a snapshot |
+| `pipec session --input FILE` | Keep a regular file open and rescan for each native query |
+| `pipec session --prepared SNAPSHOT` | Read native pipelines from stdin and reuse counts and rankings |
 | `pipec explain` | Show fused groups, external programs and execution notes |
 | `pipec build -o FILE` | Compile a standalone program with Go. The destination directory must exist |
 | `pipec emit` | Print the Go source used by build |
@@ -76,7 +80,34 @@ Use LF-delimited text without NULs. Regexes use Go's Unicode matching. Backrefer
 
 ## Parallelism and memory
 
-Regular files of at least 16 MiB can use up to eight workers for associative reductions, subject to GOMAXPROCS and one worker per 8 MiB. Filtered head uses ordered windows for large limits. General jq queries on large regular files evaluate batches in input order. Streaming input stays serial within each group. Numeric sort followed by head uses a bounded heap.
+### Scanning and filtering
+
+On regular files of at least 16 MiB, pipec can split input at record boundaries and use one worker per 8 MiB, up to `GOMAXPROCS`. Filters and projections preserve output order. Streaming input stays serial within each group.
+
+For adjacent fixed-string filters, pipec samples up to 32 KiB of buffered records and tests the most selective predicate first. It keeps predicates on the same side of any operation that changes the text. ASCII case translation processes eight bytes at a time and preserves non-ASCII bytes.
+
+### JSON reductions
+
+For flat JSON objects with unescaped ASCII string values, simple raw field lookups and selectors can count, deduplicate or group directly in parallel. Compact object and array projections followed by `wc -l` can validate records and count them without building output. A compact field lookup followed by `jq -r '.' | wc -l` can also use a single scan.
+
+If a record needs the general decoder, pipec discards speculative results and restarts at the input offset where the query began. General jq queries on large regular files evaluate batches in input order.
+
+### Ordering and counting
+
+Ordinary and numeric sorts followed by `head` or `tail` use a bounded heap. For limits up to 4,096, pipec can use one worker per MiB up to `GOMAXPROCS`. A final line count can skip ordering and trailing field projections. The count still includes a partial last record when `cut` or `sort` would have added its terminating newline.
+
+A frequency ranking (`sort | uniq -c | sort -rn`, optionally followed by
+`head`) can count directly into an array of 65,536 counters per worker.
+For regular inputs from 4 MiB to below 4 GiB, pipec checks for three shapes.
+
+- A single field from `cut` with one varying decimal number between constant text fragments.
+- A literal grep followed by a first-field cut with a common dotted prefix and two decimal octets. ARM64 builds can scan 64 candidate positions at once for three-byte literals.
+- A raw jq selector on compact two-string objects with the test field first and a decimal ID at the end of the projected value.
+
+Each scan checks the format of every key it counts. Values with leading
+zeros, out-of-range IDs or unfamiliar layouts trigger a retry through the
+general engine. The file mapping is read-only and can use memory outside
+the Go heap. Key limits and stage statistics disable this optimization.
 
 For a regular file of at least 256 KiB with no preceding transformations, pipec can sort up to 16,777,216 rows with a bytewise radix sort. Each key takes eight bytes, with a second eight-byte slot per row for sorting. The following forms qualify.
 
@@ -89,3 +120,60 @@ If any row cannot be represented exactly, pipec rereads the file from its starti
 - `--max-keys N` overrides `PIPEC_MAX_KEYS` and makes aggregation serial so the limit applies across the input.
 - `--max-memory 512MiB` sets the soft Go runtime memory limit. External commands have independent memory use.
 - `--stats` prints elapsed time, newline counts across group boundaries and sampled process heap during each group to stderr. Concurrent groups share heap and time. Input counts can include read-ahead. Instrumentation pipes the input, so use ordinary runs for file-parallel timing.
+
+## Prepared input and sessions
+
+Use a file session to run several queries without creating a snapshot.
+
+```sh
+printf '%s\n' 'cut -f1 | sort | uniq -c | sort -rn' 'wc -l' | pipec session --input records.tsv
+```
+
+The session keeps the original file descriptor open and rewinds it for
+each request. It can reuse a read-only mapping, a parsed plan and cleared
+counter buffers. It recomputes results on every request. Use a stable
+regular file. Replacing the path does not switch the open descriptor to
+the replacement. Restart the session to pick up a different file.
+
+Use a prepared session to retain counts and rankings.
+
+```sh
+pipec prepare access.log -o access.pipec
+pipec --prepared access.pipec 'wc -l'
+printf '%s\n' 'grep -F ERROR | wc -l' 'grep -vF ERROR | wc -l' | pipec session --prepared access.pipec
+```
+
+Preparation creates a new owner-only file and refuses to replace an existing
+path. The snapshot contains a fixed header and a complete input copy.
+It reflects the input at preparation time. Use a stable source and a new
+destination for each snapshot. Treat snapshots as immutable and keep them
+as private as the source file. Interrupted preparation may leave an
+incomplete destination. Use a new path for the next attempt.
+
+All three modes accept native pipelines only and reject additional input files.
+Direct prepared execution checks the header checksum and file length. It
+trusts the payload for fast queries. Session startup also checks the full
+payload digest. The index stores a newline count and a bitmap of hashed
+three-byte sequences. Single literal grep counts can skip scanning when a
+sequence is absent. Possible matches are checked against the actual input.
+Other pipelines read the snapshot payload through the ordinary engine.
+
+A session accepts one pipeline per line on stdin (up to 1 MiB), skips
+empty lines and concatenates stdout in request order. It continues after
+query errors and exits with status 1 if any request failed. A prepared session retains the
+128 most recently used literal counts for patterns up to 4096 bytes,
+including reuse between positive and inverted searches.
+
+A prepared session can also reuse one frequency ranking across different limits.
+For example, these queries scan the snapshot once if the ranking fits.
+
+```sh
+printf '%s\n' 'sort | uniq -c | sort -rn | head -5' 'sort | uniq -c | sort -rn | head -20' | pipec session --prepared access.pipec
+```
+
+The ranking must fit in 100,000 distinct keys and 4 MiB of key bytes.
+The engine retains the complete ranking for eligible single-stage text
+queries, simple jq field projections and specialized jq selectors. Changing
+the filter or projection requires a new scan. The session pays for sorting
+the retained keys on the first request. A direct query with a small
+`head` limit uses a bounded heap.

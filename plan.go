@@ -228,18 +228,48 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 
 			continue
 		case slices.Equal(a, []string{"wc", "-l"}):
+			// Record projections and ASCII translation preserve cardinality.
+			// Unlike wc, cut and sort terminate a partial last record.
+			for len(stage.Ops) > 0 {
+				last := stage.Ops[len(stage.Ops)-1]
+				if last.Kind != "cut" && last.Kind != "tr" {
+					break
+				}
+
+				stage.CountRecords = stage.CountRecords || last.Kind == "cut"
+				stage.Ops = stage.Ops[:len(stage.Ops)-1]
+				stage.Labels = stage.Labels[:len(stage.Labels)-1]
+			}
+
 			stage.Sink = "count"
-			stage.Labels = append(stage.Labels, "count lines")
+			if stage.CountRecords {
+				stage.Labels = append(stage.Labels, "count records without ordering or projection")
+			} else {
+				stage.Labels = append(stage.Labels, "count lines")
+			}
 
 			flush()
 
 			continue
 		case slices.Equal(a, []string{"sort"}) && i+1 < len(cmds) && slices.Equal(cmds[i+1], []string{"uniq", "-c"}):
-			if n, ok := topLimit(cmds[i:]); ok {
+			if len(cmds) > i+2 && (slices.Equal(cmds[i+2], []string{"sort", "-rn"}) || slices.Equal(cmds[i+2], []string{"sort", "-nr"})) {
 				stage.Sink = "top"
-				stage.N = n
-				stage.Labels = append(stage.Labels, fmt.Sprintf("hash counts + top %d (bounded heap)", n))
+				stage.AllRanks = true
+
 				i += 2
+				if i+1 < len(cmds) {
+					if n, ok := headLimit(cmds[i+1]); ok {
+						stage.AllRanks = false
+						stage.N = n
+						i++
+					}
+				}
+
+				if stage.AllRanks {
+					stage.Labels = append(stage.Labels, "hash counts + rank distinct keys")
+				} else {
+					stage.Labels = append(stage.Labels, fmt.Sprintf("hash counts + top %d (bounded heap)", stage.N))
+				}
 			} else {
 				stage.Sink = "freq"
 				stage.Labels = append(stage.Labels, "hash counts + sort keys")
@@ -269,6 +299,12 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 
 			continue
 		case a[0] == "sort" && (len(a) == 1 || len(a) == 2 && slices.Contains([]string{"-r", "-n", "-rn", "-nr"}, a[1])):
+			if i+1 < len(cmds) && slices.Equal(cmds[i+1], []string{"wc", "-l"}) {
+				stage.CountRecords = true
+
+				continue
+			}
+
 			stage.Sink = "sort"
 			if len(a) > 1 {
 				stage.Mode = a[1]
@@ -279,10 +315,24 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 			}
 
 			stage.Labels = append(stage.Labels, strings.Join(a, " "))
-			if stage.Sink == "numeric" && i+1 < len(cmds) {
-				if n, ok := headLimit(cmds[i+1]); ok {
-					stage.Sink, stage.N = "numericTop", n
-					stage.Labels = append(stage.Labels, fmt.Sprintf("head %d (bounded heap)", n))
+
+			if i+1 < len(cmds) && len(cmds[i+1]) > 0 {
+				next := cmds[i+1]
+
+				tail := next[0] == "tail"
+				if tail {
+					next = append([]string{"head"}, next[1:]...)
+				}
+
+				if n, ok := headLimit(next); ok {
+					if stage.Sink == "numeric" {
+						stage.Sink = "numericTop"
+					} else {
+						stage.Sink = "lexTop"
+					}
+
+					stage.N, stage.LastK = n, tail
+					stage.Labels = append(stage.Labels, fmt.Sprintf("%s %d (bounded heap)", cmds[i+1][0], n))
 					i++
 				}
 			}
@@ -303,12 +353,4 @@ func planCommands(cmds [][]string, external bool) (pipeline, error) {
 	flush()
 
 	return result, nil
-}
-
-func topLimit(cmds [][]string) (int, bool) {
-	if len(cmds) < 4 || (!slices.Equal(cmds[2], []string{"sort", "-rn"}) && !slices.Equal(cmds[2], []string{"sort", "-nr"})) {
-		return 0, false
-	}
-
-	return headLimit(cmds[3])
 }

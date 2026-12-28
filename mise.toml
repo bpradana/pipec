@@ -5,7 +5,11 @@ golangci-lint = "2.15.0"
 [tasks.build]
 run = "go build -o bin/pipec ."
 
+[tasks.test-safety]
+run = "python3 -B scripts/check_test_safety.py"
+
 [tasks.test]
+depends = ["test-safety"]
 run = "go test -count=1 ./..."
 
 [tasks.lint]

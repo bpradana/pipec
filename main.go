@@ -23,6 +23,7 @@ import (
 
 type options struct {
 	native, stats        bool
+	prepared             string
 	file, output, memory string
 	args, inputs         []string
 	jobs, keys, lines    int
@@ -78,6 +79,11 @@ func run(args []string) error {
 			}}
 		f := c.Flags()
 		f.SetInterspersed(false)
+
+		if action == "pipec" || action == "run" {
+			f.StringVar(&opts.prepared, "prepared", "", "Read an immutable snapshot (native only)")
+		}
+
 		f.BoolVar(&opts.native, "native-only", false, "Reject stages that require installed programs")
 		f.Bool("external", false, "Allow installed programs (default)")
 		f.BoolVar(&opts.stats, "stats", false, "Report stage statistics to stderr")
@@ -104,6 +110,7 @@ Installed programs run by default. Use --native-only to disable them.`
 	root.Example = "  pipec grep ERROR :: wc -l < app.log\n  pipec explain 'sort | uniq -c'"
 	root.AddCommand(makeCmd("run", "Execute a pipeline"), makeCmd("build", "Compile a pipeline into a standalone program"), makeCmd("explain", "Show stages and resource use"), makeCmd("emit", "Print standalone Go source"), makeCmd("verify", "Compare sample output and status with system tools"))
 	root.AddCommand(&cobra.Command{Use: "version", Short: "Show version", Run: func(*cobra.Command, []string) { fmt.Println("pipec", version, runtime.Version()) }})
+	addPreparedCommands(root)
 	root.SetArgs(append([]string{}, args...))
 
 	return fang.Execute(context.Background(), root, fang.WithVersion(version), fang.WithErrorHandler(func(io.Writer, fang.Styles, error) {}))
@@ -224,7 +231,7 @@ func (o options) execute(action string, args []string) error {
 		return err
 	}
 
-	p, err := planCommands(slices.Clone(cmds), !o.native)
+	p, err := planCommands(slices.Clone(cmds), !o.native && o.prepared == "")
 	if err != nil {
 		return err
 	}
@@ -252,6 +259,16 @@ func (o options) execute(action string, args []string) error {
 		}
 
 		p.Inputs = append(p.Inputs, paths...)
+	}
+
+	if o.prepared != "" {
+		s, e := openSnapshot(o.prepared, false)
+		if e != nil {
+			return e
+		}
+		defer func() { _ = s.file.Close() }()
+
+		return s.run(p, os.Stdout)
 	}
 
 	if action == "explain" {

@@ -86,8 +86,11 @@ func FuzzUnix(f *testing.F) {
 
 			return out, cmd.ProcessState.ExitCode()
 		}
+
+		requireReference(t, src)
+
 		want, status := run(exec.CommandContext(ctx, "bash", "-c", src))
-		cmd := exec.CommandContext(ctx, exe, src)
+		cmd := exec.CommandContext(ctx, exe, "--native-only", src)
 
 		cmd.Env = append(os.Environ(), "PATH=/no-go-or-tools")
 
@@ -96,4 +99,25 @@ func FuzzUnix(f *testing.F) {
 			t.Fatalf("%s input %.100q: status %d, %.100q; expected %d, %.100q", src, data, code, got, status, want)
 		}
 	})
+}
+
+// Reference commands must be native, literal, stdin-only pipelines. Only the
+// fixed jq expressions in these tests are allowed to reach the system jq.
+func requireReference(t *testing.T, src string) {
+	t.Helper()
+
+	p, err := parse(src, false)
+	if err != nil || len(p.Inputs) != 0 {
+		t.Fatalf("unsafe reference %q: %v", src, err)
+	}
+
+	for _, s := range p.Stages {
+		if s.JSON {
+			switch s.Query {
+			case ".", ".value", ".[]", "[.id, .name]", `select(.level == "ERROR") | .user`, `select(.type == "ok") | .text`:
+			default:
+				t.Fatalf("unapproved reference query %q", s.Query)
+			}
+		}
+	}
 }

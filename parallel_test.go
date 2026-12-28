@@ -29,9 +29,11 @@ func TestParallel(t *testing.T) {
 
 	for src, want := range map[string]string{
 		"cut -d' ' -f2 | sort | uniq -c | sort -rn | head -1": "2800001 x\n",
-		"grep -c '^a'":      "1400000\n",
-		"wc -l":             "4200001\n",
-		"grep -F a | wc -l": "1400000\n",
+		"grep -F 'b x' | cut -d' ' -f2":                       "x\n",
+		"grep -F 'c x' | cut -d' ' -f1":                       strings.Repeat("c\n", 1400000),
+		"grep -c '^a'":                                        "1400000\n",
+		"wc -l":                                               "4200001\n",
+		"grep -F a | wc -l":                                   "1400000\n",
 	} {
 		if _, err = f.Seek(int64(len(prefix)), io.SeekStart); err != nil {
 			t.Fatal(err)

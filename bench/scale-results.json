@@ -1,0 +1,79 @@
+{
+  "platform": "Linux-7.2.9-orbstack-00391-g2b298d05fbd4-aarch64-with-glibc2.36",
+  "versions": {
+    "go version": "go version go1.26.10 linux/arm64",
+    "bash --version": "GNU bash, version 5.2.15(1)-release (aarch64-unknown-linux-gnu)",
+    "grep --version": "grep (GNU grep) 3.8",
+    "sort --version": "sort (GNU coreutils) 9.1",
+    "jq --version": "jq-1.6"
+  },
+  "python": "3.11.2",
+  "locale": "C",
+  "available_cpus": 8,
+  "gomaxprocs": "6",
+  "runs": 7,
+  "seed": 73,
+  "prepared": false,
+  "cases": [
+    {
+      "case": "objects",
+      "rows": 3000000,
+      "size": 151929765,
+      "median_ms": {
+        "bash": 9501.110242,
+        "direct": 70.168951
+      },
+      "speedup": 135.40333875021162,
+      "samples_ms": {
+        "bash": [
+          9501.110242,
+          9577.68978,
+          9259.918066,
+          9354.699469,
+          9873.069869,
+          9380.991499,
+          9646.543604
+        ],
+        "direct": [
+          69.820943,
+          88.404025,
+          70.168951,
+          77.466263,
+          66.47146,
+          67.673266,
+          93.581844
+        ]
+      }
+    },
+    {
+      "case": "numeric-count",
+      "rows": 14000000,
+      "size": 96444713,
+      "median_ms": {
+        "bash": 4289.673158,
+        "direct": 17.981235
+      },
+      "speedup": 238.5638782875592,
+      "samples_ms": {
+        "bash": [
+          4577.582631,
+          4468.834534,
+          4604.257058,
+          4184.903372,
+          3979.663689,
+          4123.759598,
+          4289.673158
+        ],
+        "direct": [
+          17.981235,
+          19.763612,
+          31.316855,
+          11.958901,
+          12.046569,
+          10.38659,
+          22.986374
+        ]
+      }
+    }
+  ]
+}

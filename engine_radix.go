@@ -6,8 +6,10 @@ import (
 	"encoding/binary"
 	"io"
 	"math/bits"
+	"runtime"
 	"slices"
 	"strconv"
+	"sync"
 )
 
 // Bound the two radix buffers to 256 MiB of live keys. A signed decimal
@@ -95,9 +97,71 @@ func readPacked(src io.ReaderAt, start, size int64, numeric bool) ([]uint64, err
 	return keys, nil
 }
 
+// Each worker owns a contiguous input range and a disjoint slice of
+// every output bucket. Assign ranges in input order to keep each pass stable.
+func parallelRadix(keys []uint64, workers int) []uint64 {
+	counts := make([][256]int, workers)
+	scratch := make([]uint64, len(keys))
+	visit := func(fn func(int, []uint64)) {
+		var wg sync.WaitGroup
+		for w := range workers {
+			wg.Go(func() { fn(w, keys[w*len(keys)/workers:(w+1)*len(keys)/workers]) })
+		}
+
+		wg.Wait()
+	}
+
+	for shift := 0; shift < 64; shift += 8 {
+		clear(counts)
+		visit(func(w int, chunk []uint64) {
+			hist := &counts[w]
+			for _, key := range chunk {
+				hist[byte(key>>shift)]++
+			}
+		})
+
+		offset, used := 0, 0
+		for b := range 256 {
+			start := offset
+
+			for w := range workers {
+				n := counts[w][b]
+				counts[w][b] = offset
+				offset += n
+			}
+
+			if offset > start {
+				used++
+			}
+		}
+
+		if used <= 1 {
+			continue
+		}
+
+		visit(func(w int, chunk []uint64) {
+			offsets := &counts[w]
+
+			for _, key := range chunk {
+				b := byte(key >> shift)
+				scratch[offsets[b]] = key
+				offsets[b]++
+			}
+		})
+
+		keys, scratch = scratch, keys
+	}
+
+	return keys
+}
+
 // Stable least-significant-byte passes. Count all digits in a single
 // scan and skip constant bytes, common in both text and integer keys.
 func radixSort(keys []uint64) []uint64 {
+	if workers := min(runtime.GOMAXPROCS(0), len(keys)>>18); workers > 1 {
+		return parallelRadix(keys, workers)
+	}
+
 	if len(keys) < 2 {
 		return keys
 	}
