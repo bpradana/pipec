@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-var nativeNames = []string{"cat", "cut", "grep", "head", "jq", "sort", "tail", "tr", "uniq", "wc"}
+var nativeNames = []string{"gzip", "zcat", "sed", "awk", "cat", "cut", "grep", "head", "jq", "sort", "tail", "tr", "uniq", "wc"}
 
 func nativeName(name string) bool { return slices.Contains(nativeNames, name) }
 
@@ -37,8 +37,8 @@ func canonical(a []string) []string {
 			return []string{name, "-n", args[1]}
 		}
 	case "wc":
-		if slices.Equal(args, []string{"--lines"}) {
-			return []string{name, "-l"}
+		if len(args) > 0 && args[0] == "--lines" {
+			return append([]string{name, "-l"}, args[1:]...)
 		}
 	case "cut":
 		out := []string{name}
@@ -191,25 +191,30 @@ func splitFiles(a []string) ([]string, []string) {
 	case "grep":
 		if i := slices.Index(a, "--"); i > 0 {
 			n = i + 2
+		} else if len(a) > 3 && len(a[1]) >= 2 && a[1][0] == '-' && strings.ContainsRune("qmABC", rune(a[1][1])) {
+			// Only split a file after an otherwise complete context or limit query.
+			if _, ok := streamStage(a[:len(a)-1]); ok {
+				n = len(a) - 1
+			}
 		}
+	case "zcat":
+		n = 1
+	case "gzip", "sed", "awk":
+		n = 2
 	case "jq":
 		n = 3
-	case "cat", "sort", "wc", "tail", "head", "cut", "tr":
+	case "cat", "sort", "wc", "tail", "head", "cut":
 		n = 1
-		if a[0] == "tr" {
-			n = 3
-		} else {
-			for n < len(a) && strings.HasPrefix(a[n], "-") && a[n] != "-" {
-				flag := a[n]
+		for n < len(a) && strings.HasPrefix(a[n], "-") && a[n] != "-" {
+			flag := a[n]
+			n++
+
+			if flag == "--" {
+				break
+			}
+
+			if a[0] == "sort" && (flag == "-t" || flag == "-k") || a[0] == "cut" && flag == "-c" || flag == "-n" && (a[0] == "head" || a[0] == "tail") || a[0] == "cut" && (flag == "-d" || flag == "-f") {
 				n++
-
-				if flag == "--" {
-					break
-				}
-
-				if flag == "-n" && (a[0] == "head" || a[0] == "tail") || a[0] == "cut" && (flag == "-d" || flag == "-f") {
-					n++
-				}
 			}
 		}
 	default:

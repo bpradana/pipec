@@ -58,6 +58,20 @@ func verify(cmds [][]string, p pipeline, limit int) error {
 			first, files := splitFiles(canonical(a))
 			if len(files) > 0 && slices.Equal(files, p.Inputs) {
 				a = first
+				// Keep the file-operand form on both sides without letting
+				// system wc read past the sampled prefix.
+				if a[0] == "wc" && p.Stages[0].CountName != "" {
+					p.Stages = slices.Clone(p.Stages)
+
+					name := sample.Name()
+					if p.Stages[0].CountName == "-" {
+						name = "-"
+					}
+
+					p.Stages[0].CountName = name
+					a = append(slices.Clone(first), name)
+				}
+
 				if a[0] == "jq" && a[1] == "-pretty" {
 					a = []string{"jq", a[2]}
 				}

@@ -3,47 +3,99 @@ on:
   workflow_dispatch:
   push:
     tags: ['v*']
-
 permissions:
   contents: read
-
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - run: python3 -B scripts/check_test_safety.py
-      - run: go test ./...
-
   package:
-    needs: test
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        goos: [linux, darwin]
-        goarch: [amd64, arm64]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Build pipec
-        env:
-          CGO_ENABLED: "0"
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-        run: go build -trimpath -ldflags="-s -w -X main.releaseVersion=$GITHUB_REF_NAME" -o pipec .
-      - name: Archive and upload
-        uses: actions/upload-artifact@v4
+      - run: |
+          python3 -B scripts/check_test_safety.py
+          go test ./...
+          mkdir -p bin/share
+          go build -o bin/pipec .
+          python3 -B scripts/compat.py --full
+          bin/pipec man > bin/share/pipec.1
+          bin/pipec completion bash > bin/share/pipec.bash
+          bin/pipec completion fish > bin/share/pipec.fish
+          bin/pipec completion zsh > bin/share/_pipec
+      - uses: goreleaser/goreleaser-action@v6
         with:
-          name: pipec-${{ matrix.goos }}-${{ matrix.goarch }}
-          if-no-files-found: error
+          version: '~> v2'
+          args: release --skip=publish ${{ github.event_name == 'workflow_dispatch' && '--snapshot' || '' }}
+      - name: Verify packages and installation
+        run: |
+          if ! command -v rpm >/dev/null; then sudo apt-get update && sudo apt-get install -y rpm; fi
+          cd dist
+          sha256sum -c checksums.txt
+          for f in *.deb; do dpkg-deb --info "$f"; done
+          for f in *.rpm; do rpm -qpl "$f"; done
+          for f in *.tar.gz; do tar tzf "$f" | grep -x pipec; done
+          mkdir smoke
+          tar xzf *linux_amd64.tar.gz -C smoke
+          PREFIX="$RUNNER_TEMP/test" sh smoke/install.sh
+          test "$(printf 'a\nb\n' | "$RUNNER_TEMP/test/bin/pipec" wc -l)" = 2
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            "$RUNNER_TEMP/test/bin/pipec" --version | grep -F "$GITHUB_REF_NAME"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
           path: |
-            pipec
-            install.sh
-            LICENSE
-            README.md
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
+            dist/checksums.txt
+  publish:
+    if: github.event_name == 'push'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: dist
+      - uses: sigstore/cosign-installer@v3
+      - working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sha256sum -c checksums.txt
+          cosign sign-blob --yes --bundle checksums.bundle checksums.txt
+          cosign verify-blob --bundle checksums.bundle \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes ./*
+  formula:
+    if: github.event_name == 'push'
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - run: |
+          url="https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/$GITHUB_REF_NAME.tar.gz"
+          digest=$(curl --fail --location --silent "$url" | sha256sum | cut -d' ' -f1)
+          sed -i -e "s|^  url .*|  url \"$url\"|" -e "s/^  sha256 .*/  sha256 \"$digest\"/" Formula/pipec.rb
+        shell: bash
+      - uses: peter-evans/create-pull-request@v7
+        with:
+          branch: automation/homebrew
+          title: Update Homebrew formula for ${{ github.ref_name }}
+          add-paths: Formula/pipec.rb

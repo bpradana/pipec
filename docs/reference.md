@@ -1,179 +1,286 @@
-# pipec reference
-
-[Quick start](../README.md) · [Benchmarks](../bench/README.md)
+# pipec command reference
 
 ## CLI
 
+Count lines containing `ERROR`. Both commands do the same thing.
+
 ```sh
-pipec 'grep ERROR | wc -l' < app.log
-pipec grep ERROR app.log :: wc --lines
-pipec explain sort -rn :: head -n 5
-pipec --stats -i 'logs/*.log' grep ERROR :: sort -u
-pipec build -o users jq -r .user :: sort :: uniq -c
-pipec verify --lines 10000 'cut -f1 | sort -u' < users.tsv
+pipec 'grep -F ERROR | wc -l' < app.log
+pipec grep -F ERROR :: wc -l < app.log
 ```
 
-Put pipec flags after the optional subcommand and before the first stage. One argument is parsed as a literal pipeline. Quote special characters with single quotes inside that string. Assignments, command substitution, redirects and shell expansion are rejected. Use the calling shell for redirection.
+- **Quoted pipeline** — Put the whole pipeline in one argument. Keep file redirection outside the quotes.
+- **Separate arguments** — Use `::` between commands. Your shell handles quoting. This is useful for queries such as `pipec jq -r '.user' :: sort -u`.
+- **Flags** — Put pipec flags before the first command. In `pipec --jobs 2 grep -i error`, `--jobs 2` belongs to pipec and `-i` belongs to grep.
 
-With multiple arguments the calling shell handles quoting. Each argument equal to `::` separates stages. To search for a literal separator, use `pipec 'grep -F :: | wc -l'`. A bare `|` outside quotes starts another shell process. Both forms accept at most 256 commands and require UTF-8 arguments without NUL.
+| I want to… | Start here |
+|---|---|
+| Read a file, a folder of logs or gzip data | [Choose input](#files-and-parameters) |
+| Understand the output of `pipec explain` | [Read the plan](#read-the-plan) |
+| See which flags pipec supports | [Native commands](#native-commands) |
+| Check a pipeline before using it in a script | [Compare results](#verify-a-pipeline) |
+| Reuse a pipeline on different files | [Save a pipeline](#save-a-pipeline) |
+| Run several queries on the same file | [Sessions and snapshots](#prepared-input-and-sessions) |
+| Limit CPU or memory use | [Resource controls](#parallelism-and-memory) |
+| Understand missing output or a failing exit code | [Errors and JSON recovery](#errors-and-json-recovery) |
 
-| Command | Behavior |
-| --- | --- |
-| `pipec [run]` | Read stdin or the specified files and execute |
-| `pipec prepare FILE -o SNAPSHOT` | Create an indexed copy of a stable input file |
-| `pipec --prepared SNAPSHOT PIPELINE` | Run a native pipeline against a snapshot |
-| `pipec session --input FILE` | Keep a regular file open and rescan for each native query |
-| `pipec session --prepared SNAPSHOT` | Read native pipelines from stdin and reuse counts and rankings |
-| `pipec explain` | Show fused groups, external programs and execution notes |
-| `pipec build -o FILE` | Compile a standalone program with Go. The destination directory must exist |
-| `pipec emit` | Print the Go source used by build |
-| `pipec verify [--lines N]` | Compare stdout and status against installed programs on up to N lines, default 100000 |
-| `pipec completion SHELL` | Generate completion code |
-| `pipec man` | Generate the manual page |
-| `pipec version` | Show CLI and Go versions |
+`pipec run` is equivalent to `pipec`. Run `pipec --help` or `pipec build --help` for command-specific flags.
 
-Use `--help` on a subcommand to see its flags. The CLI keeps pipeline data separate from diagnostics. Set `NO_COLOR` to disable styling.
+## Read the plan
 
-## External programs
+Run `explain` without an input file. It shows how pipec groups the commands without running them.
 
-**Only run trusted pipelines.** Unknown commands, unsupported options and patterns outside the native subset can run installed programs automatically. Use `--native-only` to reject those stages. The optional `--external` flag matches the default behavior. Native execution still allows reading files and consuming resources.
+```console
+$ pipec explain 'grep ERROR | cut -f2 | head -5'
+STAGE  RUNS AS   WHAT                      NOTE
+    1  native    grep -> cut -f2 -> head 5
+0 internal pipe(s)
+```
 
-External programs inherit the environment, working directory and stderr. Arguments are passed directly and may be code to the receiving program. Fallbacks for native command names get `LC_ALL=C`. An explicit executable path bypasses native dispatch and inherits the original locale. Use a trusted PATH and keep credentials out of arguments and saved programs. Build lists external dependencies, which must exist on the target machine.
+This pipeline reads tab-separated lines containing `ERROR`, takes the second field and stops after five results. All three commands fit in one stage.
 
-`verify` runs each side separately with temporary input and output files. Use read-only commands because external programs may run twice. The line limit bounds sampled stdin, not independent files or network access performed by a command. A difference reports the first differing output line or the two statuses. Verification needs system tools and cannot be combined with `--native-only`.
+| Output | How to read it |
+|---|---|
+| `STAGE` | Each row is one execution group. Several commands can share a row. |
+| `RUNS AS` | `native` runs inside pipec. `external` launches an installed program. |
+| `WHAT` | Read the operations from left to right. Arrows connect operations inside a group. |
+| `NOTE` | Look here for the external program path, fallback reason, locale or memory use. |
+| `internal pipe(s)` | Connections between groups. This excludes any pipes created by your shell. |
+
+### Why did the sort disappear?
+
+Compare the `WHAT` column for three queries on the same input. Assume each line contains one request duration in milliseconds.
+
+```console
+$ pipec explain 'sort -rn'
+STAGE  RUNS AS   WHAT                      NOTE
+    1  native    sort -rn                  buffers all rows (byte order)
+0 internal pipe(s)
+
+$ pipec explain 'sort -rn | head -5'
+STAGE  RUNS AS   WHAT                      NOTE
+    1  native    sort -rn -> head 5 (bounded heap)
+0 internal pipe(s)
+
+$ pipec explain 'sort -rn | wc -l'
+STAGE  RUNS AS   WHAT                      NOTE
+    1  native    count records without ordering or projection
+0 internal pipe(s)
+```
+
+- **All rows** — pipec needs the complete input to emit a sorted list.
+- **Top five** — each worker tracks its five largest values. It still reads every row.
+- **Count only** — sorting cannot change the number of records. pipec counts them directly, including a final unterminated record because `sort` would add a newline.
+
+For a frequency ranking, `hash counts + top 10 (bounded heap)` limits the final selection to ten candidates. The counts still need memory for every distinct value. See [ordering and counting](execution.md#ordering-and-counting).
 
 ## Files and parameters
 
-Pass a file to the first command or use repeated `-i FILE` flags. Quoted glob patterns with `-i` expand in name order. Inputs are concatenated as byte streams, so include terminating newlines where needed. A single regular file preserves parallel access. The plan saves resolved input paths at build time.
+**Use `-i` for input data and `-f` for a file containing commands.** With neither flag, pipec normally reads stdin.
+
+```sh
+# One file. Redirection lets pipec read large files in parallel.
+pipec 'grep -F ERROR | wc -l' < app.log
+
+# Multiple files. Quote the pattern so pipec expands it.
+pipec -i 'logs/*.log' 'grep -F ERROR | wc -l'
+
+# Compressed input. A .gz extension alone does not enable decompression.
+pipec --gzip 'grep -F ERROR | wc -l' < app.log.gz
+```
+
+You can repeat `-i FILE` or `--input FILE`. Glob matches expand in name order. pipec joins the input bytes without inserting newlines between files.
+
+A filename on the first command can affect output. For a two-line file, `pipec wc -l app.log` prints the count **and the filename**. `pipec -i app.log wc -l` prints only the count.
+
+### Quoting rules
+
+A bare `|` outside quotes creates a shell pipe. In `pipec grep ERROR | wc -l`, your shell runs `wc` separately. To let pipec run both commands, quote the whole pipeline or use `::`.
+
+A quoted pipeline accepts literal commands and arguments. Keep assignments, expansion, command substitution and redirection in the calling shell. To search for the literal text `::`, use `pipec 'grep -F :: | wc -l'`. Both forms accept up to 256 commands with UTF-8 arguments and no NUL bytes.
+
+## Native commands
+
+**Native** means pipec runs the command itself. Other forms may launch [installed programs](#external-programs). Check an exact combination with `pipec explain`.
+
+| Command | Example stage | Supported forms |
+|---|---|---|
+| `awk` | `awk '{print $2}'` | One field with space or tab splitting. `$0` prints the whole line |
+| `cat` | `cat` | Copy bytes |
+| `cut` | `cut -d, -f1,3` | One-byte delimiter, field lists and ranges, `-s` to skip lines without a delimiter, `-c` for byte positions |
+| `grep` | `grep -Fi error` | Basic regex, `-E`, `-F`, `-v`, `-i`, `-c`, `-e`, `-n`, `-o`, `-w` and long forms |
+| `gzip`, `zcat` | `gzip -dc` | Decompress with `gzip -dc`, `gzip -cd` or `zcat` |
+| `head`, `tail` | `head -n 5` | Default 10 lines, `-n N`, `-N`, `--lines=N` |
+| `jq` | `jq -r .user` | One query, pretty output by default, `-r`, `-c`, `-rc` or long forms |
+| `sed` | `sed 's/old/new/g'` | Literal replacement, first occurrence or all with `g` |
+| `sort` | `sort -t, -k2,2n` | Byte order, `-r`, `-n`, `-rn`, `-nr`, `-u`, long equivalents and whole-field keys |
+| `tr` | `tr -d '0-9'` | ASCII case conversion with `a-z`, `A-Z`, `[:lower:]`, `[:upper:]`. Delete ASCII literals, ranges or one supported class |
+| `uniq` | `uniq -c` | Adjacent runs, `-c`, `-d`, `-u` |
+| `wc` | `wc -l` | `-l` or `--lines`, `-w`, `-c` and combined short flags |
+
+For simple matches, `grep` also accepts one leading `-q`, `-m N`, `-A N`, `-B N` or `-C N`. Regexes use Go’s Unicode matching. Backreferences, directional word boundaries, collating classes and some extended regexes need system grep.
+
+Use LF-delimited text without NUL bytes. See [GNU and jq compatibility](guide.md#compatibility) for known differences.
+
+## External programs
+
+An **external** stage runs an installed program. This happens by default for unknown commands and unsupported options. Only run pipelines you trust.
+
+For example, pipec can extract one field with `awk`. Asking for two fields sends that command to system awk. The other two commands stay native.
+
+```console
+$ pipec explain grep ERROR :: awk '{print $2, $3}' :: head -5
+STAGE  RUNS AS   WHAT                      NOTE
+    1  native    grep
+    2  external  "awk"                     unsupported arguments, runs /usr/bin/awk (LC_ALL=C)
+    3  native    head 5
+2 internal pipe(s)
+```
+
+The path depends on your machine. If the note says `not found`, check your `PATH` or change the command before running it.
+
+| Option | What happens |
+|---|---|
+| Default or `--external` | Run installed programs when needed |
+| `--warn-external` | Also write a message to stderr each time an external stage starts |
+| `--native-only` | Reject a pipeline that requires an installed program |
+
+External programs inherit the working directory, environment and stderr. Fallbacks for native command names use `LC_ALL=C`. An explicit path such as `/usr/bin/grep` forces the installed program and preserves the original locale. Use a trusted `PATH`. Programs can interpret arguments as code. Native commands can still read files and consume resources.
+
+### Verify a pipeline
+
+```sh
+pipec verify --lines 10000 'grep -F ERROR | wc -l' < app.log
+```
+
+On a file containing 10,000 lines or more, a successful check can look like this.
+
+```text
+Results match on 10000 sampled lines (status 0)
+```
+
+**Use `verify` only with read-only commands.** It runs both versions using temporary files. It checks up to 100,000 input lines by default and reports the first differing line or exit statuses. The sample limit does not restrict files or network access by commands. Verification requires installed tools and cannot use `--native-only` or `--gzip`.
+
+## Save a pipeline
+
+### Edit a pipeline as text
+
+Save this as `errors.pipe`. Each line starting with `|` continues the pipeline.
 
 ```sh
 #!/usr/bin/env -S pipec -f
-# errors.pipe
 jq -r 'select(.level == "ERROR") | .service'
 | sort | uniq -c | sort -rn | head -n $limit
 ```
 
-Run `pipec -f errors.pipe --arg limit=20 < events.jsonl`. Each standalone `$name` is replaced by one literal argument after parsing. The receiving command may still interpret it as an option. A saved binary takes no arguments.
+Pass a value for `$limit` with `--arg`.
 
-## Native commands
+```sh
+pipec -f errors.pipe --arg limit=5 < events.jsonl
+```
 
-| Command | Native forms |
-| --- | --- |
-| `cat` | Copy bytes. Redundant copies can be removed |
-| `tr` | ASCII upper/lower conversion with `a-z`, `A-Z`, `[:lower:]` and `[:upper:]` |
-| `grep` | Basic regex, `-E`, `-F`, `-v`, `-i`, `-c`, `-e`, `-n`, `-o`, `-w` and long forms |
-| `cut` | One-byte `-d` delimiter, `-f` lists and ranges including `-3`, `2-4` and `5-` |
-| `wc -l` | Count newline bytes, also `--lines` |
-| `head`, `tail` | Default 10 lines, `-n N`, `-N`, `--lines=N` |
-| `sort` | Byte order, `-r`, `-n`, `-rn`, `-nr`, separate numeric/reverse flags, `-u` and long equivalents |
-| `uniq` | Adjacent runs, `-c`, `-d`, `-u` |
-| `jq` | One query with pretty output, `-r`, `-c`, `-rc` or long equivalents |
+`-f` is short for `--file`. Each standalone `$name` becomes one literal argument after parsing. The receiving command can still interpret it as an option.
 
-Use LF-delimited text without NULs. Regexes use Go's Unicode matching. Backreferences, directional word boundaries, collating classes and other unsupported expressions require a system grep. For exact system behavior, use an executable path. Streaming filters flush before refilling their input buffer. Aggregations and sorts need the complete input.
+### Build an executable
 
-## Errors and JSON recovery
+```sh
+pipec build -o count-errors 'grep -F ERROR | wc -l'
+./count-errors < app.log
+```
 
-- Success returns 0. No final grep match returns 1 even when `-c` prints zero. A trailing cat makes grep an upstream filter. Usage errors return 2. Runtime failures can return 1. Missing executables return 127 and startup failures return 126.
-- Supervised pipelines cancel direct children on interrupt or termination and return 130 or 143 respectively. Early internal pipe closure is normal. The rightmost failing group determines the result. Check status before using output because a streaming stage can already have written partial results.
-- Use UTF-8 JSON. A leading BOM is accepted. Use one value per line for recovery. After malformed input pipec reports the failure, attempts to resume on the next physical line and returns failure at the end. Valid multiline input works. Recovery within malformed multiline input is best effort.
-- Simple field lookups use the last duplicate key. Use unique keys for portable results. Escaped strings use [gojq](https://github.com/itchyny/gojq) decoding. General queries may differ from system jq in key ordering, numeric precision and available functions. Known incompatible queries can use installed jq.
+`build` needs Go and an existing destination directory. The executable takes no arguments. For different inputs, redirect stdin as above. File paths supplied at build time stay in the executable.
 
-## Parallelism and memory
-
-### Scanning and filtering
-
-On regular files of at least 16 MiB, pipec can split input at record boundaries and use one worker per 8 MiB, up to `GOMAXPROCS`. Filters and projections preserve output order. Streaming input stays serial within each group.
-
-For adjacent fixed-string filters, pipec samples up to 32 KiB of buffered records and tests the most selective predicate first. It keeps predicates on the same side of any operation that changes the text. ASCII case translation processes eight bytes at a time and preserves non-ASCII bytes.
-
-### JSON reductions
-
-For flat JSON objects with unescaped ASCII string values, simple raw field lookups and selectors can count, deduplicate or group directly in parallel. Compact object and array projections followed by `wc -l` can validate records and count them without building output. A compact field lookup followed by `jq -r '.' | wc -l` can also use a single scan.
-
-If a record needs the general decoder, pipec discards speculative results and restarts at the input offset where the query began. General jq queries on large regular files evaluate batches in input order.
-
-### Ordering and counting
-
-Ordinary and numeric sorts followed by `head` or `tail` use a bounded heap. For limits up to 4,096, pipec can use one worker per MiB up to `GOMAXPROCS`. A final line count can skip ordering and trailing field projections. The count still includes a partial last record when `cut` or `sort` would have added its terminating newline.
-
-A frequency ranking (`sort | uniq -c | sort -rn`, optionally followed by
-`head`) can count directly into an array of 65,536 counters per worker.
-For regular inputs from 4 MiB to below 4 GiB, pipec checks for three shapes.
-
-- A single field from `cut` with one varying decimal number between constant text fragments.
-- A literal grep followed by a first-field cut with a common dotted prefix and two decimal octets. ARM64 builds can scan 64 candidate positions at once for three-byte literals.
-- A raw jq selector on compact two-string objects with the test field first and a decimal ID at the end of the projected value.
-
-Each scan checks the format of every key it counts. Values with leading
-zeros, out-of-range IDs or unfamiliar layouts trigger a retry through the
-general engine. The file mapping is read-only and can use memory outside
-the Go heap. Key limits and stage statistics disable this optimization.
-
-For a regular file of at least 256 KiB with no preceding transformations, pipec can sort up to 16,777,216 rows with a bytewise radix sort. Each key takes eight bytes, with a second eight-byte slot per row for sorting. The following forms qualify.
-
-- `sort -u` and `sort | uniq -c` accept keys up to eight bytes long without NULs. An initial sample with many duplicates favors hash aggregation. A distinct-key limit disables radix sorting.
-- `sort -n` and `sort -rn` accept signed 64-bit integers written in canonical decimal form, such as `0`, `12` and `-42`.
-
-If any row cannot be represented exactly, pipec rereads the file from its starting offset before writing output. The general numeric comparator preserves decimal precision and breaks ties by the entire line. General frequency and unique queries use hash tables or sorted batches. Grouped top-N limits the final selection only. Plain sort buffers all rows. Large individual records and JSON results must fit in memory.
-
-- `--jobs N` sets Go parallelism. Use 1 for a serial comparison.
-- `--max-keys N` overrides `PIPEC_MAX_KEYS` and makes aggregation serial so the limit applies across the input.
-- `--max-memory 512MiB` sets the soft Go runtime memory limit. External commands have independent memory use.
-- `--stats` prints elapsed time, newline counts across group boundaries and sampled process heap during each group to stderr. Concurrent groups share heap and time. Input counts can include read-ahead. Instrumentation pipes the input, so use ordinary runs for file-parallel timing.
+The build lists external dependencies. Install them wherever you run the executable. It retains `--warn-external` if specified. Keep secrets out of saved pipelines. Use `pipec emit` with the same pipeline to inspect the generated Go source.
 
 ## Prepared input and sessions
 
-Use a file session to run several queries without creating a snapshot.
+For a single query, use ordinary file redirection. For repeated queries, choose what to reuse.
+
+| Goal | Command | What gets reused |
+|---|---|---|
+| Rescan the same file | `pipec session --input app.log` | Open file and buffers |
+| Query an indexed copy once | `pipec --prepared app.pipec 'wc -l'` | Index and newline count |
+| Repeat queries on an indexed copy | `pipec session --prepared app.pipec` | Index, recent counts and one eligible ranking |
+
+A **session** reads one pipeline per line from stdin and prints results in order. This example prints the total line count followed by the error count.
 
 ```sh
-printf '%s\n' 'cut -f1 | sort | uniq -c | sort -rn' 'wc -l' | pipec session --input records.tsv
+printf '%s\n' 'wc -l' 'grep -F ERROR | wc -l' | pipec session --input app.log
 ```
 
-The session keeps the original file descriptor open and rewinds it for
-each request. It can reuse a read-only mapping, a parsed plan and cleared
-counter buffers. It recomputes results on every request. Use a stable
-regular file. Replacing the path does not switch the open descriptor to
-the replacement. Restart the session to pick up a different file.
+A file session rescans the original open file each time. Restart it if the file is replaced.
 
-Use a prepared session to retain counts and rankings.
+A **snapshot** is a private, indexed copy of a stable file. Create it once using a new destination. It will not pick up later changes to the source.
 
 ```sh
-pipec prepare access.log -o access.pipec
-pipec --prepared access.pipec 'wc -l'
-printf '%s\n' 'grep -F ERROR | wc -l' 'grep -vF ERROR | wc -l' | pipec session --prepared access.pipec
+pipec prepare app.log -o app.pipec
+printf '%s\n' 'wc -l' 'grep -F ERROR | wc -l' | pipec session --prepared app.pipec
 ```
 
-Preparation creates a new owner-only file and refuses to replace an existing
-path. The snapshot contains a fixed header and a complete input copy.
-It reflects the input at preparation time. Use a stable source and a new
-destination for each snapshot. Treat snapshots as immutable and keep them
-as private as the source file. Interrupted preparation may leave an
-incomplete destination. Use a new path for the next attempt.
+Keep snapshots private and unchanged. All three modes require native pipelines and reject additional input files. See [snapshot integrity and cache limits](execution.md#snapshot-storage).
 
-All three modes accept native pipelines only and reject additional input files.
-Direct prepared execution checks the header checksum and file length. It
-trusts the payload for fast queries. Session startup also checks the full
-payload digest. The index stores a newline count and a bitmap of hashed
-three-byte sequences. Single literal grep counts can skip scanning when a
-sequence is absent. Possible matches are checked against the actual input.
-Other pipelines read the snapshot payload through the ordinary engine.
+## Parallelism and memory
 
-A session accepts one pipeline per line on stdin (up to 1 MiB), skips
-empty lines and concatenates stdout in request order. It continues after
-query errors and exits with status 1 if any request failed. A prepared session retains the
-128 most recently used literal counts for patterns up to 4096 bytes,
-including reuse between positive and inverted searches.
+| Option | Effect |
+|---|---|
+| `--jobs 4` | Limit Go parallelism to four. Use `1` for a serial comparison |
+| `--max-keys 100000` | Limit distinct keys per aggregation. Overrides `PIPEC_MAX_KEYS` and makes aggregation serial |
+| `--max-memory 512MiB` | Set a soft Go memory limit. External programs use memory independently |
+| `--stats` | Print elapsed time, newline counts and sampled heap usage to stderr |
 
-A prepared session can also reuse one frequency ranking across different limits.
-For example, these queries scan the snapshot once if the ranking fits.
+For timing, leave `--stats` off. It pipes input between groups, which can disable parallel file reads. Concurrent groups share the process heap and input counts can include read-ahead.
 
-```sh
-printf '%s\n' 'sort | uniq -c | sort -rn | head -5' 'sort | uniq -c | sort -rn | head -20' | pipec session --prepared access.pipec
+Plain sorting can buffer all rows. Counting by key uses memory for distinct values even if you request only the top ten. See [how pipec runs a pipeline](execution.md) for file sizes, algorithms and memory limits.
+
+## Errors and JSON recovery
+
+### Find a mistake in a command
+
+A misspelled command can trigger a suggestion. Here `haed` is the third command in the original pipeline, even though the corrected pipeline runs as one group.
+
+```console
+$ pipec 'grep ERROR | cut -f2 | haed -5'
+pipec: stage 3: command not found: haed
+
+  grep ERROR :: cut -f2 :: haed -5
+                           ^^^^
+Did you mean head?
 ```
 
-The ranking must fit in 100,000 distinct keys and 4 MiB of key bytes.
-The engine retains the complete ranking for eligible single-stage text
-queries, simple jq field projections and specialized jq selectors. Changing
-the filter or projection requires a new scan. The session pays for sorting
-the retained keys on the first request. A direct query with a small
-`head` limit uses a bounded heap.
+A syntax error uses line and column numbers. In `pipeline:1:12`, look at line 1, column 12. The extra pipe leaves a command missing.
+
+```console
+$ pipec 'grep ERROR | | wc -l'
+pipec: pipeline:1:12: | must be followed by a statement
+```
+
+A malformed jq query can produce a different message. With `--native-only`, the following query ends before the condition and closing parenthesis.
+
+```console
+$ pipec --native-only jq -r '.user | select('
+pipec: stage 1: unexpected EOF
+```
+
+Complete the expression, for example with `pipec jq -r '.user | select(. != null)'`. If installed jq handles a query, it prints its own diagnostics.
+
+### Exit codes
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Success |
+| `1` | No match from a final grep, or a runtime failure |
+| `2` | Usage error |
+| `126` / `127` | Program could not start / program was missing |
+| `130` / `143` | Interrupted / terminated |
+
+A final `grep -c` can print zero and still exit with `1`. In `grep ERROR | wc -l`, grep is an upstream filter. The rightmost failing group determines the pipeline status. External commands can return other codes. On interrupt or termination, pipec cancels direct children. Early pipe closure is normal.
+
+### Recover from malformed JSON
+
+**Check the exit status before using output.** A command can write partial results before failing. For UTF-8 JSON, use one value per line so pipec can resume on the next line after a malformed record. It reports the error and returns failure at the end. Valid multiline JSON and a leading BOM are accepted. Recovery inside a malformed multiline value is best effort.
+
+Simple lookups use the last duplicate key. Use unique keys for portable results. General queries can differ from system jq in key order, number precision or available functions.
+
+## Help and shell integration
+
+Use `pipec version` for the CLI and Go versions, `pipec man` for the manual page and `pipec completion zsh` for shell completion code. Set `NO_COLOR` to disable styling.

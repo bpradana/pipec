@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 322" role="img" aria-labelledby="title desc">
+  <title id="title">Inspect a pipeline and spot a typo with pipec</title>
+  <desc id="desc">The plan combines grep, cut and head into one native stage with zero internal pipes. Typing haed instead of head highlights the third command and suggests head.</desc>
+  <rect width="800" height="322" rx="15" fill="#101925"/>
+  <g font-family="ui-monospace, SFMono-Regular, Consolas, Liberation Mono, monospace" font-size="18" fill="#e4ecf6">
+    <text x="26" y="39"><tspan fill="#5ee1bd">$</tspan><tspan x="48">pipec explain 'grep ERROR | cut -f2 | head -5'</tspan></text>
+    <g fill="#00afff">
+      <text x="26" y="75">STAGE</text>
+      <text x="102" y="75">RUNS AS</text>
+      <text x="210" y="75">WHAT</text>
+      <text x="490" y="75">NOTE</text>
+    </g>
+    <text x="80" y="101" text-anchor="end">1</text>
+    <text x="102" y="101" fill="#00d787">native</text>
+    <text x="210" y="101">grep -&gt; cut -f2 -&gt; head 5</text>
+    <text x="26" y="127">0 internal pipe(s)</text>
+    <path d="M26 151H774" stroke="#344255"/>
+    <text x="26" y="186"><tspan fill="#5ee1bd">$</tspan><tspan x="48">pipec 'grep ERROR | cut -f2 | haed -5'</tspan></text>
+    <text x="26" y="218">pipec: stage 3: command not found:&#160;<tspan fill="#ff7272">haed</tspan></text>
+    <text x="48" y="253">grep ERROR :: cut -f2 ::<tspan x="318">haed -5</tspan></text>
+    <text x="318" y="274">^^^^</text>
+    <text x="26" y="299">Did you mean&#160;<tspan fill="#00d787">head</tspan>?</text>
+  </g>
+</svg>

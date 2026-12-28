@@ -210,7 +210,7 @@ func (a *accumulator) reduceJSONFile(f *os.File) (bool, error) {
 		if p.Sink != "count" {
 			return false, nil
 		}
-	case p.MatchKey != "" || p.Raw && projection.MatchString(p.Query) && strings.Count(p.Query, ".") == 1 && p.Query != ".":
+	case p.MatchKey != "" || p.Raw && projection().MatchString(p.Query) && strings.Count(p.Query, ".") == 1 && p.Query != ".":
 		if p.Sink != "count" && p.Sink != "freq" && p.Sink != "unique" && p.Sink != "top" {
 			return false, nil
 		}

@@ -22,11 +22,11 @@ import (
 )
 
 type options struct {
-	native, stats        bool
-	prepared             string
-	file, output, memory string
-	args, inputs         []string
-	jobs, keys, lines    int
+	gzip, warn, native, stats bool
+	prepared                  string
+	file, output, memory      string
+	args, inputs              []string
+	jobs, keys, lines         int
 }
 
 type exitStatus int
@@ -84,6 +84,11 @@ func run(args []string) error {
 			f.StringVar(&opts.prepared, "prepared", "", "Read an immutable snapshot (native only)")
 		}
 
+		if action != "verify" {
+			f.BoolVar(&opts.gzip, "gzip", false, "Decompress gzip input before the pipeline")
+		}
+
+		f.BoolVar(&opts.warn, "warn-external", false, "Report external stages on stderr when started")
 		f.BoolVar(&opts.native, "native-only", false, "Reject stages that require installed programs")
 		f.Bool("external", false, "Allow installed programs (default)")
 		f.BoolVar(&opts.stats, "stats", false, "Report stage statistics to stderr")
@@ -236,6 +241,11 @@ func (o options) execute(action string, args []string) error {
 		return err
 	}
 
+	if o.gzip {
+		p.Stages = append([]plan{{Sink: "gzip", Labels: []string{"gzip input"}}}, p.Stages...)
+	}
+
+	p.WarnExternal = o.warn
 	p.Jobs, p.MaxKeys, p.Stats = o.jobs, o.keys, o.stats
 
 	p.Memory, err = memoryBytes(o.memory)
@@ -377,11 +387,12 @@ func explain(p pipeline) {
 				note = "runs " + path
 			}
 
+			note = s.Reason + ", " + note
 			if s.CLocale {
 				note += " (LC_ALL=C)"
 			}
 		} else {
-			if s.JSON && s.MatchKey == "" && len(s.ArrayFields) == 0 && len(s.ObjectFields) == 0 && !projection.MatchString(s.Query) {
+			if s.JSON && s.MatchKey == "" && len(s.ArrayFields) == 0 && len(s.ObjectFields) == 0 && !projection().MatchString(s.Query) {
 				note = "general jq, parallel on large regular files"
 			}
 

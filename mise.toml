@@ -41,3 +41,6 @@ run = "go test -run '^$' -fuzz '^FuzzUnix$' -fuzztime=30s -parallel=3"
 [tasks.bench-compare]
 depends = ["build"]
 run = "python3 -B bench/compare.py"
+
+[tasks.bench-docker]
+run = "sh bench/duckdb.sh"

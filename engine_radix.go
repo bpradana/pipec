@@ -229,7 +229,7 @@ func (a *accumulator) writePacked() error {
 		if a.Sink == "numeric" {
 			buf = strconv.AppendInt(buf, int64(key^signBit), 10)
 		} else {
-			for n < len(keys) && keys[n] == key {
+			for a.Sink != "sort" && n < len(keys) && keys[n] == key {
 				n++
 			}
 
@@ -243,6 +243,167 @@ func (a *accumulator) writePacked() error {
 		}
 
 		if _, err := a.out.Write(append(buf, '\n')); err != nil {
+			return err
+		}
+
+		keys = keys[n:]
+	}
+
+	return nil
+}
+
+// Two big-endian words preserve byte order. Zero bytes are excluded so
+// trailing padding can be removed without storing lengths.
+type wideKey struct{ hi, lo uint64 }
+
+const maxWideRows = maxPackedRows / 2
+
+func (a *accumulator) addWide(line []byte) error {
+	// A shared prefix does not affect order or equality. Keep one copy
+	// and abandon the speculative scan if any later key disagrees.
+	if len(a.wide) == 0 && len(line) > 16 && len(line) <= 64 {
+		a.widePrefix = bytes.Clone(line[:len(line)-16])
+	}
+
+	if len(line) > 16+len(a.widePrefix) || bytes.IndexByte(line, 0) >= 0 || len(a.wide) == maxWideRows {
+		return errWide
+	}
+
+	if len(a.widePrefix) > 0 {
+		var ok bool
+
+		line, ok = bytes.CutPrefix(line, a.widePrefix)
+		if !ok {
+			return errWide
+		}
+	}
+
+	var b [16]byte
+	copy(b[:], line)
+	k := wideKey{binary.BigEndian.Uint64(b[:8]), binary.BigEndian.Uint64(b[8:])}
+
+	if len(a.wide) == cap(a.wide) {
+		next := make([]wideKey, len(a.wide), min(maxWideRows, max(a.wideEstimate, 2*cap(a.wide))))
+		copy(next, a.wide)
+		a.wide = next
+	}
+
+	a.wide = append(a.wide, k)
+	if len(a.wide) == probeRows && a.Sink != "sort" {
+		seen := make(map[wideKey]struct{}, probeRows)
+		for _, v := range a.wide {
+			seen[v] = struct{}{}
+		}
+
+		if len(seen) <= probeRows/2 {
+			return errWide
+		}
+	}
+
+	return nil
+}
+
+// A stable low-word pass precedes the high word. Skip constant bytes.
+func radixWide(keys []wideKey) []wideKey {
+	if len(keys) < 2 {
+		return keys
+	}
+
+	scratch := make([]wideKey, len(keys))
+
+	for word := 0; word < 2; word++ {
+		var (
+			hist    [8][256]int
+			varying uint64
+		)
+
+		first := keys[0].lo
+		if word == 1 {
+			first = keys[0].hi
+		}
+
+		for _, k := range keys {
+			v := k.lo
+			if word == 1 {
+				v = k.hi
+			}
+
+			varying |= first ^ v
+			for j := range hist {
+				hist[j][byte(v)]++
+				v >>= 8
+			}
+		}
+
+		for j := range hist {
+			shift := 8 * j
+			if byte(varying>>shift) == 0 {
+				continue
+			}
+
+			offsets := &hist[j]
+
+			sum := 0
+			for i, n := range offsets {
+				offsets[i] = sum
+				sum += n
+			}
+
+			for _, k := range keys {
+				v := k.lo
+				if word == 1 {
+					v = k.hi
+				}
+
+				b := byte(v >> shift)
+				scratch[offsets[b]] = k
+				offsets[b]++
+			}
+
+			keys, scratch = scratch, keys
+		}
+	}
+
+	return keys
+}
+
+func (a *accumulator) writeWide() error {
+	keys := radixWide(a.wide)
+	if a.Mode == "-r" {
+		slices.Reverse(keys)
+	}
+
+	for len(keys) > 0 {
+		k := keys[0]
+
+		n := 1
+		if a.Sink != "sort" {
+			for n < len(keys) && keys[n] == k {
+				n++
+			}
+		}
+
+		if a.out.Available() < 40+len(a.widePrefix) {
+			if err := a.out.Flush(); err != nil {
+				return err
+			}
+		}
+
+		buf := a.out.AvailableBuffer()
+		if a.Sink == "freq" {
+			buf = frequencyPrefix(buf, uint64(n))
+		}
+
+		buf = append(buf, a.widePrefix...)
+		buf = binary.BigEndian.AppendUint64(buf, k.hi)
+		buf = binary.BigEndian.AppendUint64(buf, k.lo)
+
+		pad := bits.TrailingZeros64(k.lo) / 8
+		if k.lo == 0 {
+			pad += bits.TrailingZeros64(k.hi) / 8
+		}
+
+		if _, err := a.out.Write(append(buf[:len(buf)-pad], '\n')); err != nil {
 			return err
 		}
 

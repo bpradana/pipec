@@ -1,0 +1,30 @@
+name: Compatibility
+on:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '25 1 * * *'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build -o bin/pipec .
+      - shell: bash
+        run: |
+          python3 -B scripts/compat.py ${{ github.event_name != 'pull_request' && '--full' || '' }} | tee compatibility.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compatibility
+          path: compatibility.md
+      - if: github.event_name != 'pull_request'
+        run: |
+          for target in FuzzProjection FuzzCompatibility FuzzUnix FuzzFlatFields; do
+            go test -run '^$' -fuzz "^$target$" -fuzztime 60s -parallel 3
+          done

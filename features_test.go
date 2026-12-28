@@ -113,7 +113,7 @@ func TestFeatures(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, cli, "--stats", "awk", "{print $1}", "::", "wc", "-l")
+	cmd := exec.CommandContext(ctx, cli, "--stats", "awk", "{print $1, $2}", "::", "wc", "-l")
 	cmd.Stdin = strings.NewReader("a b\nc d\n")
 
 	var stderr bytes.Buffer

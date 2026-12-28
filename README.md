@@ -1,16 +1,34 @@
-# pipec
+<h1 align="center">pipec</h1>
+<p align="center"><strong>your existing pipeline, just faster</strong></p>
 
-**Run familiar Unix pipelines in one process.** pipec fuses filters and field extraction, splits large files across cores, and combines the results. Separate commands with `::` or quote a pipeline. Installed programs run by default. Use `--native-only` to disable external execution.
+<p align="center">
+  <a href="https://github.com/bpradana/pipec/actions/workflows/ci.yml"><img alt="Build and tests" src="https://github.com/bpradana/pipec/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/bpradana/pipec/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/bpradana/pipec?color=3978b8"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-23866d"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#see-what-runs">Explain</a> ·
+  <a href="#try-it">Try it</a> ·
+  <a href="#examples">Examples</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="docs/reference.md">Reference</a>
+</p>
+
+**You need the top 10 users. Why sort a million lines?**
+
+pipec sees the whole pipeline. It counts users in parallel, then keeps just ten candidates for the final ranking.
 
 ```sh
 pipec "cut -d' ' -f3 | sort | uniq -c | sort -rn | head -n 10" < access.log
 ```
 
-On one million log lines, pipec found the ten most frequent users in **36.19 ms**. Bash with GNU tools took 308.85 ms on the same Linux ARM64 host. pipec counts users in parallel and keeps ten candidates for the final sort.
+**321.2 ms → 16.9 ms** on a million log lines. That’s **19× faster** than the GNU pipeline and **5.7× faster** than the DuckDB CLI in [this test](#benchmarks).
 
-[![pipec ran faster than Bash on 40 of 41 workloads. Suite median 3.75×. Separate ranking trials reached 158.34×.](bench/speedup.svg)](bench/matrix.md)
+[![Top 10 users on one million rows. pipec 16.9 ms, DuckDB 96.2 ms, GNU tools 321.2 ms, Miller 789.9 ms.](bench/top-users.svg)](docs/benchmarks.md)
 
-[Install](#install) · [Examples](#examples) · [Benchmarks](#benchmarks) · [Command reference](docs/reference.md) · [Development](docs/development.md)
+Keep using `grep`, `cut`, `awk`, `sort`, `uniq` and `jq`. pipec combines supported stages in one process and reads regular files across CPU cores. It works with plain files, gzip and stdin.
 
 ## Install
 
@@ -18,127 +36,176 @@ On one million log lines, pipec found the ten most frequent users in **36.19 ms*
 go install github.com/bpradana/pipec@latest
 ```
 
-Build from source with Go 1.26 or later on Linux or macOS. Put your Go bin directory on `PATH`. The installed CLI runs native pipelines immediately. Only the optional `build` command needs Go.
+Use Go 1.26+ or [download a release](https://github.com/bpradana/pipec/releases) for Linux or macOS. [Homebrew](Formula/pipec.rb) · [Verify packages](docs/releases.md#verify-and-install)
 
-The [release workflow](.github/workflows/release.yml) builds ZIP artifacts for Linux and macOS on amd64 and arm64. After extraction, make the binary executable with `chmod +x pipec`. The included installer targets `~/.local` by default and supports a custom `PREFIX`. It installs completions, the manual and a `pc` symlink if that name is free. A [Homebrew formula](Formula/pipec.rb) is available for HEAD builds.
+## See what runs
 
-With `go install`, add `alias pc=pipec` to your interactive shell if the name is free. Use `pipec` in scripts.
-
-Try it with a few lines of sample data.
+**Three commands. One native stage. Zero internal pipes.** Ask pipec how it will run a pipeline before you give it a file.
 
 ```sh
-printf 'alice\nbob\nalice\ncarol\n' | pipec 'sort | uniq -c | sort -rn | head -n 2'
+pipec explain 'grep ERROR | cut -f2 | head -5'
 ```
 
-```text
-      2 alice
-      1 carol
+[![Terminal showing one native stage for grep, cut and head. A typo in stage 3 is underlined with the suggestion “Did you mean head?”](docs/terminal.svg)](docs/reference.md#read-the-plan)
+
+**Does pipec really need to sort the whole file?** Try these with a list of request times in mind. You can inspect all three plans without any data.
+
+```sh
+pipec explain 'sort -rn'
+pipec explain 'sort -rn | head -5'
+pipec explain 'sort -rn | wc -l'
+```
+
+| What you ask for | What the plan reveals |
+|---|---|
+| Every request time, slowest first | `buffers all rows` — a full sort |
+| The five slowest requests | `bounded heap` — keep only the top five candidates per worker |
+| The number of requests | `count records without ordering or projection` — skip the sort entirely |
+
+<details>
+<summary><strong>Which command needs an external program?</strong></summary>
+
+Watch what happens when you ask `awk` for a second field.
+
+```console
+$ pipec explain grep ERROR :: awk '{print $2}' :: head -5
+STAGE  RUNS AS   WHAT                      NOTE
+    1  native    grep -> awk field 2 -> head 5
+0 internal pipe(s)
+
+$ pipec explain grep ERROR :: awk '{print $2, $3}' :: head -5
+STAGE  RUNS AS   WHAT                      NOTE
+    1  native    grep
+    2  external  "awk"                     unsupported arguments, runs /usr/bin/awk (LC_ALL=C)
+    3  native    head 5
+2 internal pipe(s)
+```
+
+Only the two-field `awk` needs an installed program. The plan shows why and which executable pipec found on this machine. [How to read the plan](docs/reference.md#read-the-plan)
+
+</details>
+
+<details>
+<summary>What if the pipeline syntax is wrong?</summary>
+
+```console
+$ pipec 'grep ERROR | | wc -l'
+pipec: pipeline:1:12: | must be followed by a statement
+```
+
+The first pipe at column 12 needs a command after it. Delete the extra pipe and run `pipec 'grep ERROR | wc -l'`.
+
+</details>
+
+## Try it
+
+Run these in a Git repository you work on.
+
+**Which files changed most often in the last 100 non-merge commits?**
+
+```sh
+git log -100 --no-merges --format= --name-only | pipec "grep -v '^$' | sort | uniq -c | sort -rn | head -5"
+```
+
+**Which five files take up the most space in the current commit?**
+
+```sh
+git ls-tree -rl HEAD | pipec 'sort -k4,4rn | head -5 | cut -f2'
+```
+
+**Who wrote the most commits?**
+
+```sh
+git log --format='%aN' | pipec 'sort | uniq -c | sort -rn | head'
+```
+
+**Which days had the most commits?**
+
+```sh
+git log --format=%cs | pipec 'sort | uniq -c | sort -rn | head -5'
 ```
 
 ## Examples
 
-**Count matching log entries** in one pass.
+### My disk is full. Which downloads are taking up space?
 
 ```sh
-pipec 'grep -F ERROR | grep -vF debug | wc -l' < service.log
+du -sk ~/Downloads/* | pipec 'sort -rn | head -5'
 ```
 
-**Extract fields** from tab-separated records and remove duplicates.
+The first column is the size in KiB. Each folder’s total includes its contents. Change `~/Downloads/*` to `./*` to check the current directory.
+
+### Which URLs returned 404s most often?
+
+For an Apache or Nginx combined access log, the request path is field 7 and the status is field 9.
+
+```text
+192.0.2.7 - - [10/Oct/2026:13:55:36 +0000] "GET /old-docs HTTP/1.1" 404 162 "-" "curl/8.0"
+```
 
 ```sh
-pipec 'cut -f1,3 | sort -u' < users.tsv
+pipec awk '$9 == 404 {print $7}' :: sort :: uniq -c :: sort -rn :: head -5 < access.log
 ```
 
-**Find the busiest failing services** in a stream of JSON events.
+Here the installed `awk` selects the broken links. pipec counts and ranks them. Add `--gzip` after `pipec` to run the same query on `access.log.gz`.
+
+### Which customers had a failed payment?
+
+If your webhook log contains one JSON event per line, a customer may appear more than once.
+
+```jsonl
+{"event":"payment_failed","user":"amy"}
+{"event":"payment_ok","user":"sam"}
+{"event":"payment_failed","user":"amy"}
+```
 
 ```sh
-pipec jq -r 'select(.level == "ERROR") | .service' :: sort :: uniq -c :: sort -rn :: head < events.jsonl
+pipec jq -r 'select(.event == "payment_failed") | .user' :: sort -u < payments.jsonl
 ```
 
-**Inspect the execution plan** before a large job.
+The result is `amy` once. To reuse the report every morning, save the same pipeline as an executable.
 
 ```sh
-pipec explain "cut -d' ' -f3 | sort | uniq -c | sort -rn | head -n 10"
+pipec build -o failed-payments jq -r 'select(.event == "payment_failed") | .user' :: sort -u
+./failed-payments < payments.jsonl
 ```
 
-**Use installed programs** in trusted pipelines. Check `explain` first if you need to know which commands will run.
+[More examples](docs/guide.md#examples) · [Query a file repeatedly](docs/reference.md#prepared-input-and-sessions)
+
+## Check your pipeline
+
+Compare a read-only pipeline with the tools on your machine before changing a script. Try this in a Git repository.
 
 ```sh
-pipec awk '{print $3}' :: sort :: uniq -c < access.log
-pipec --stats -i 'logs/*.log' grep ERROR :: wc -l
-pipec verify --lines 10000 'sort -u' < sample.txt
+git ls-files | pipec verify 'sort -u'
 ```
 
-`verify` runs the pipeline through pipec and the installed programs. Use it only with read-only commands. See the [command reference](docs/reference.md) for parameterized files and resource limits.
-
-**Rescan a regular file** without restarting pipec. Each request computes its own result.
-
-```sh
-printf '%s\n' 'cut -f1 | sort | uniq -c | sort -rn | head' 'wc -l' | pipec session --input records.tsv
+```text
+Results match on 84 sampled lines (status 0)
 ```
 
-**Query a stable input repeatedly** with an [indexed snapshot](docs/reference.md#prepared-input-and-sessions). The session reads one native pipeline per line and reuses recent literal counts and the most recent eligible frequency ranking.
+Your file count will vary. If the results differ, `verify` shows the first differing line or exit status. Use `--warn-external` to see each external launch during a normal run, or `--native-only` to reject external stages.
 
-```sh
-pipec prepare access.log -o access.pipec
-pipec --prepared access.pipec 'wc -l'
-printf '%s\n' 'grep -F ERROR | wc -l' 'grep -vF ERROR | wc -l' | pipec session --prepared access.pipec
-```
-
-**Ship a job as a binary** with its pipeline embedded.
-
-```sh
-pipec build -o count-errors 'grep -F ERROR | wc -l'
-./count-errors < service.log
-```
+[Supported commands and flags](docs/reference.md#native-commands) · [Compatibility with GNU tools and jq](docs/guide.md#compatibility)
 
 ## Benchmarks
 
-On Linux ARM64, the direct CLI beat Bash with GNU tools on **40 of 41 workloads**. The median speedup was **3.75×**. The largest speedup in this suite was **52.17×** for counting projected JSON objects. Bash won the 100-line filter case.
+**One million synthetic rows per task.** Median milliseconds over five runs on Linux ARM64 with six CPUs, including startup and output capture. Lower is better.
 
-| Workload | Input | Bash | pipec | Speedup |
-| --- | ---: | ---: | ---: | ---: |
-| Filter and extract fields | 100 lines | 1.46 ms | 1.61 ms | 0.91× |
-| Filter and extract fields | 3M lines | 415.05 ms | 51.19 ms | 8.11× |
-| Top 10 users | 1M lines | 308.85 ms | 36.19 ms | 8.53× |
-| Project two JSON fields and count lines | 100K objects | 339.31 ms | 6.50 ms | 52.17× |
-| Sort unique shuffled keys | 2M keys | 242.53 ms | 78.31 ms | 3.10× |
-| Count frequencies of shuffled keys | 2M keys | 387.12 ms | 109.46 ms | 3.54× |
-| Sort integers in descending order | 1M integers | 156.82 ms | 71.65 ms | 2.19× |
-| Select the ten largest integers | 1M integers | 92.70 ms | 16.04 ms | 5.78× |
+| Task | pipec | DuckDB | jaq | Miller | GNU |
+|:---|---:|---:|---:|---:|---:|
+| Top 10 users | **16.9** | 96.2 | — | 789.9 | 321.2 |
+| Extract a log field | **35.6** | 116.1 | — | 736.2 | 122.9 |
+| Extract a JSON field | **45.9** | 123.8 | 1,951.0 | 3,325.8 | — |
+| Users on error rows | **32.1** | 93.7 | 2,199.1 | 3,167.4 | — |
+| Two JSON fields with escapes | **92.3** | 217.0 | 3,050.5 | — | — |
 
-The shuffled inputs contain short decimal strings. pipec can use [radix sorting](docs/reference.md#parallelism-and-memory) for these regular files. The last two rows use the same integers. Adding `head -n 10` lets pipec keep a bounded heap of ten values.
+A dash means no equivalent command was timed. DuckDB shows the faster median from inferred and explicit schemas.
 
-Each time is the median of seven runs including startup, with warm caches and `GOMAXPROCS=6`. The harness checks output length and SHA-256 against Bash before timing. Ratios above 1× favor pipec. Results depend on the input, hardware and workload.
+pipec recorded a lower median in [all 42 DuckDB CLI comparisons](bench/duckdb-results.md). Small inputs can favor the shell. In the [GNU suite](bench/matrix.md), Bash won the 100-line filter by 0.15 ms.
 
-[All 41 results](bench/matrix.md) · [Methodology](bench/README.md) · [Raw samples](bench/matrix.json)
+[Results and limitations](docs/benchmarks.md) · [Reproduce the benchmarks](bench/README.md)
 
-### Ranking workloads
+---
 
-On synthetic data, fresh pipec processes ranked the top five IPs in **19.99 ms** (45.02× faster than Bash), the top ten requests in **31.84 ms** (50.84×), and all JSON error paths in **10.77 ms** (158.34×). The [Unpipe screenshot workloads](bench/README.md#unpipe-screenshot-workloads) use the commands shown in the screenshots. The timings compare pipec with Bash on the same host. These three trials are separate from the 41-workload suite.
-
-### Large-input counts
-
-Two [separate trials](bench/README.md#large-input-trials) on the same host show how much work pipec can skip when the pipeline only needs a count. Each run starts a fresh process and reads a regular file. Neither trial uses a prepared file or a session.
-
-| Pipeline | Input | Bash | pipec | Speedup |
-| --- | ---: | ---: | ---: | ---: |
-| `jq -c '{level,user}' \| wc -l` | 3M objects | 9,501.11 ms | 70.17 ms | **135.40×** |
-| `sort -n \| wc -l` | 14M integers | 4,289.67 ms | 17.98 ms | **238.56×** |
-
-The JSON pipeline validates each object without building projected output. The numeric pipeline counts records directly because ordering cannot change the count. Pipelines that emit JSON or sorted rows still need to produce that output.
-
-### Reproduce the benchmarks
-
-```sh
-# From a checkout with the development tools installed
-GOMAXPROCS=6 mise run bench-full
-```
-
-## Where pipec fits
-
-Use pipec for batch processing logs, TSV files and JSON streams. Prefer file redirection for large files so workers can read independent sections. Streaming stdin works too.
-
-The [command reference](docs/reference.md) lists supported forms of `cat`, `tr`, `grep`, `cut`, `wc`, `sort`, `uniq`, `head`, `tail` and `jq`. Keep shell expansions and redirections in the calling shell. For exact system behavior, use an explicit executable path to bypass native dispatch.
-
-Frequency tables and numeric sorts use memory. Set `PIPEC_MAX_KEYS` to cap distinct keys. Malformed JSON records can produce partial output and a failing exit code. See [error handling](docs/reference.md#errors-and-json-recovery) and [memory use](docs/reference.md#parallelism-and-memory).
+[User guide](docs/guide.md) · [Command reference](docs/reference.md) · [Development](docs/development.md) · [MIT license](LICENSE)

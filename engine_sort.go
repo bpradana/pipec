@@ -37,6 +37,10 @@ func decimal(s string) (negative bool, whole, fraction string) {
 func (a *accumulator) finish() error {
 	a.restoreCounts()
 
+	if a.wide != nil {
+		return a.writeWide()
+	}
+
 	if a.packed != nil {
 		return a.writePacked()
 	}
@@ -50,7 +54,13 @@ func (a *accumulator) finish() error {
 
 		return a.writeTop()
 	case "count":
+		if a.CountName != "" {
+			_, err := fmt.Fprintln(a.out, a.count, a.CountName)
+			return err
+		}
+
 		_, err := fmt.Fprintln(a.out, a.count)
+
 		return err
 	case "numeric", "numericTop", "lexTop":
 		return a.writeNumbers()
@@ -68,10 +78,14 @@ func (a *accumulator) finish() error {
 				return err
 			}
 		}
-	case "sort":
-		slices.Sort(a.rows)
+	case "sort", "keysort":
+		if a.Sink == "keysort" {
+			slices.SortFunc(a.rows, a.compareKeys)
+		} else {
+			slices.Sort(a.rows)
+		}
 
-		if a.Mode == "-r" {
+		if a.Sink == "sort" && a.Mode == "-r" {
 			slices.Reverse(a.rows)
 		}
 

@@ -170,7 +170,7 @@ func (p pipeline) execute(input, output *os.File) int {
 		// intact for streams, escaped values and normal error recovery.
 		first, last := p.Stages[0], p.Stages[1]
 		if first.JSON && !first.Raw && !first.Pretty && first.Sink == "" && len(first.Ops) == 0 &&
-			projection.MatchString(first.Query) && last.JSON && last.Raw && last.Query == "." &&
+			projection().MatchString(first.Query) && last.JSON && last.Raw && last.Query == "." &&
 			last.Sink == "count" && len(last.Ops) == 0 {
 			first.Raw = true
 			first.Sink = "count"
@@ -197,7 +197,7 @@ func (p pipeline) execute(input, output *os.File) int {
 	}
 
 	if !p.Stats {
-		return supervise(p.Stages, input, output)
+		return p.supervise(p.Stages, input, output)
 	}
 
 	start := time.Now()
@@ -222,7 +222,7 @@ func (p pipeline) execute(input, output *os.File) int {
 		_ = w.Close()
 	}()
 
-	code := supervise(p.Stages, r, output)
+	code := p.supervise(p.Stages, r, output)
 	if code == 130 || code == 143 {
 		return code
 	}

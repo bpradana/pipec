@@ -1,12 +1,67 @@
-# Benchmarks
+# Running the benchmarks
 
-[Full results](matrix.md) · [Raw measurements](matrix.json) · [Workload generator](matrix.py)
+[Results and limitations](../docs/benchmarks.md) · [Development setup](../docs/development.md)
+
+Run commands from the repository root. Choose the suite that matches your question.
+
+| Goal | Instructions | Saved results |
+|---|---|---|
+| Compare CLI tools on identical files | [Docker](#docker-comparison-with-duckdb) | [DuckDB](duckdb-results.md) · [All five tools](rivals-results.jsonl) |
+| Compare Bash, direct, serial and compiled execution | [Expanded suite](#expanded-suite) | [41-workload baseline](matrix.md) |
+| Measure longer keys or a public Apache log | [Key width and public logs](#key-width-and-public-logs) | [Earlier measurements](../docs/benchmarks.md#key-length-and-real-logs) |
+| Measure repeated queries | [Files and sessions](#raw-input-prepared-files-and-persistent-sessions) | JSON Lines on stdout |
+| Count rows without writing them | [Large inputs](#large-input-trials) | [Raw samples](scale-results.json) |
+| Rank IPs, requests and error paths | [Ranking trials](#unpipe-screenshot-workloads) | [Raw samples](challenge-results.jsonl) |
+
+## Docker comparison with DuckDB
+
+The [42-case report](duckdb-results.md) covers 14 synthetic workloads at
+10,000, 100,000 and 1,000,000 rows. The [raw samples](duckdb-results.jsonl)
+include commands, output hashes, elapsed and CPU milliseconds and peak RSS
+in KiB. Reproduce it with Docker on Linux ARM64 or an ARM64 Docker VM with
+at least six CPUs available.
+
+```sh
+# Five tasks in the project README
+ROWS=1000000 SEED=127 RUNS=5 RIVALS=1 ONLY=field,top10,json_user,json_errors,escaped_object mise run bench-docker
+
+# All 42 DuckDB comparisons
+SEED=127 mise run bench-docker
+```
+
+The runner prints the path to a fresh file in `bin/`. Pass that path to
+`python3 -B bench/duckdb_report.py PATH` to render your own DuckDB table.
+The [five-task samples](rivals-results.jsonl) include the other tools’ timings.
+Use `ROWS` to run a single input size. Set `ONLY=mixed_object,nested,unicode_object`
+to select workloads or `RIVALS=1` to also time the reference commands and
+Miller where implemented. Those extra timings appear in the raw samples.
+The seed changes execution order, random keys and generated user IDs.
+The original log fixtures and some escaped fields are deterministic.
+
+Each CLI gets a freshly opened regular file on stdin and writes to a pipe.
+The clock includes process startup and output capture. The runner checks
+exit status and compares every output byte with jaq for JSON and GNU tools
+for text. pipec runs with `--native-only`. DuckDB gets six threads and runs
+both with inferred and explicit columns. The inferred queries specify
+newline-delimited JSON or headerless text with string columns for log and
+frequency keys. The report compares against the faster of the two medians.
+After one warmup per command, each round shuffles command order. The default
+is seven rounds (`RUNS=7`), extended to 15 if the speed ratio is within 5% of 1.
+
+Mixed rows vary field order, omit fields and include nulls, lists, numbers
+and booleans. Nested rows include missing names and null requests. Unicode
+rows mix UTF-8, escaped code points, combining marks and quoted strings.
+The 17-byte frequency keys share leading zeros. Results apply to these
+files and CLI invocations. Streaming pipes, arbitrary keys, persistent
+database sessions and queries on stored tables can behave differently.
 
 ## Expanded suite
 
-The suite compares 41 pipelines in four configurations. Bash runs the reference commands. The direct CLI parses and runs the pipeline on every invocation. The serial CLI does the same with `GOMAXPROCS=1`. A saved executable loads a plan compiled by `pipec build`. The report lists build time separately.
+The [published baseline](matrix.md) covers 41 pipelines. The current [generator](matrix.py) runs 51. It adds six padded key widths, ascending and descending text sorts, a filtered unique sort and an extended regex filter.
 
-### Reproduce the run
+Each workload runs in four configurations. Bash runs the reference commands. The direct CLI parses and runs the pipeline on every invocation. The serial CLI does the same with `GOMAXPROCS=1`. A saved executable loads a plan compiled by `pipec build`. The report lists build time separately.
+
+### Run the current suite
 
 Use Linux, Python 3.11 or newer, the [development tools](../docs/development.md), and the pinned Go toolchain. Run these commands from the repository root.
 
@@ -25,7 +80,7 @@ python3 -B bench/report.py bench/matrix.json > bench/matrix.md
 python3 -B bench/chart.py bench/matrix.json > bench/speedup.svg
 ```
 
-### Workloads
+### Published workloads
 
 | Group | Cases | Input and purpose |
 | --- | ---: | --- |
@@ -60,7 +115,7 @@ The `keys-500000` input contains ascending unique keys and `keys-65536` cycles t
 
 ### Profiling the shuffled cases
 
-`unique-shuffled` and `freq-shuffled` sort decimal strings in byte order, so `10` precedes `2`. The `numeric` workload orders values numerically. All three use [radix sorting](../docs/reference.md#parallelism-and-memory) on regular files. Each pass distributes keys by one byte, skipping bytes shared by every key. The timings depend on the key lengths and number format.
+`unique-shuffled` and `freq-shuffled` sort decimal strings in byte order, so `10` precedes `2`. The `numeric` workload orders values numerically. All three use [radix sorting](../docs/execution.md#radix-sorting) on regular files. Each pass distributes keys by one byte, skipping bytes shared by every key. The timings depend on the key lengths and number format.
 
 To measure Go allocations and collect a CPU profile without CLI startup, run
 
@@ -72,16 +127,33 @@ go tool pprof -top bin/sort.test bin/sort.cpu
 
 The Go benchmark uses the same row counts and commands as the matrix with a deterministic Go permutation. Bytes per operation measure cumulative Go allocations. Peak resident memory is a separate metric.
 
+## Key width and public logs
+
+The extended matrix includes `freq-8B` through `freq-32B`. Each file uses one million draws from `random.Random(73).randrange(10_000_000)` with the same sequence left-padded with zeros to the requested width. The separate [key-width measurements](../docs/benchmarks.md#key-length-and-real-logs) alternated the CLI and GNU pipeline five times after checking exit status and output digests. The historical Linux chart remains tied to its original raw data.
+
+Profile the nine-byte case with
+
+```sh
+mkdir -p bin
+GOMAXPROCS=6 go test -run '^$' -bench 'BenchmarkShuffledSort/long' -benchmem -cpuprofile bin/long.cpu -memprofile bin/long.mem -o bin/long.test
+go tool pprof -top -cum bin/long.test bin/long.cpu
+go tool pprof -top -alloc_space bin/long.test bin/long.mem
+```
+
+This microbenchmark uses a permutation of one million distinct integers starting at 100000000. On the M1 Pro the initial profile attributed 0.76 of 1.27 sampled CPU seconds to flushing sorted batches, including 0.46 seconds in string sorting. The wide radix path reduced elapsed time from 284 to 67 ms per operation and cumulative allocations from 163 to 34 MB.
+
+Run `GOMAXPROCS=6 ROWS=100000 RUNS=5 PUBLIC_LOGS=1 mise run bench-compare` with real binaries on PATH to avoid timing version-manager shims. This downloads the [Elastic Apache sample](https://github.com/elastic/examples/tree/master/Common%20Data%20Formats/apache_logs), checks its SHA-256 digest, and ranks the first field. The other comparisons use generated logs. Each timed run includes startup and output capture. Missing optional tools are labelled. Unpipe screenshot comparisons remain separate.
+
 ## Additional comparisons
 
 The [six-case suite](run.py) compares saved binaries with Bash. Run `mise run bench` to write `bin/results.json`.
 
-`mise run bench-compare` checks identical top-ten output and times pipec, a coreutils pipeline, awk and the DuckDB CLI when installed. Set `ROWS` and `RUNS` to adjust the sample. These timings are separate from the 41-case matrix.
+`mise run bench-compare` checks identical top-ten output and times pipec, a coreutils pipeline, awk and the DuckDB CLI when installed. It also checks literal filtering, field extraction and JSON projection with ripgrep, Miller and jaq when available. Set `ROWS` and `RUNS` to adjust the sample. These timings are separate from the 41-case matrix.
 
 ## Raw input, prepared files and persistent sessions
 
-The extended comparison runs 41 workloads at five sizes
-(205 cases). It writes JSON Lines to stdout and keeps inputs and snapshots
+The extended comparison runs 51 workloads at five sizes
+(255 cases). It writes JSON Lines to stdout and keeps inputs and snapshots
 in temporary directories. Use GNU coreutils, GNU grep, Bash and jq. Build the
 CLI first.
 
@@ -92,7 +164,7 @@ python3 -B bench/performance.py --scale tiny --runs 1
 ```
 
 Pass `--case NAME` repeatedly to select fixed cases. Use `--scale original` for
-the published input sizes.
+the default row count of each workload.
 The script checks each output against Bash. It captures stdout, so results
 are separate from the Linux matrix that times most output against /dev/null.
 Measure on an idle host. Use tiny inputs for correctness checks only.

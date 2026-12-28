@@ -1,0 +1,34 @@
+version: 2
+project_name: pipec
+builds:
+  - env: [CGO_ENABLED=0]
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ['-s -w -X main.releaseVersion={{ .Tag }}']
+archives:
+  - formats: [tar.gz]
+    files:
+      - LICENSE
+      - README.md
+      - install.sh
+      - src: bin/share/*
+        strip_parent: true
+nfpms:
+  - package_name: pipec
+    homepage: https://github.com/bpradana/pipec
+    maintainer: pipec maintainers <bpradana@users.noreply.github.com>
+    description: Run and compile Unix pipelines
+    license: MIT
+    formats: [deb, rpm]
+    contents:
+      - src: bin/share/pipec.1
+        dst: /usr/share/man/man1/pipec.1
+      - src: bin/share/pipec.bash
+        dst: /usr/share/bash-completion/completions/pipec
+      - src: bin/share/_pipec
+        dst: /usr/share/zsh/site-functions/_pipec
+      - src: bin/share/pipec.fish
+        dst: /usr/share/fish/vendor_completions.d/pipec.fish
+checksum:
+  name_template: checksums.txt

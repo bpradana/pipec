@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -120,4 +121,95 @@ func requireReference(t *testing.T, src string) {
 			}
 		}
 	}
+}
+
+// The reference receives only fixed programs and a test-owned filename.
+// Exercise delegated expressions separately from the native-only oracle.
+func FuzzCompatibility(f *testing.F) {
+	f.Setenv("LC_ALL", "C")
+
+	exe := filepath.Join(f.TempDir(), "pipec")
+	if out, err := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
+		f.Fatalf("%v %s", err, out)
+	}
+
+	for i := range 10 {
+		f.Add(byte(i), []byte("color\ncolour\na\nab\n\\\""))
+	}
+
+	f.Fuzz(func(t *testing.T, kind byte, data []byte) {
+		if len(data) > 65536 {
+			return
+		}
+
+		args := []string{"grep", "-E"}
+		native := true
+
+		switch k := kind % 10; k {
+		case 0, 1, 2, 3, 4, 5, 9:
+			pattern := []string{"colou{,1}r", "^ab+?$", "a{1,2}?", "a**", "[?+*]+", "^(ab|a){1,2}$"}[k%6]
+			if k == 9 {
+				atom := []string{"a", "(a|b)", "[[:digit:]]", "[a-z]"}[kind/10%4]
+				repeat := []string{"?", "+", "{1,3}", "*", "{,2}", "+?", "{1,2}?"}[len(data)%7]
+				pattern = "^" + atom + repeat + "$"
+			}
+
+			args = append(args, pattern)
+			native = k == 4 || k == 5 || k == 9 && len(data)%7 < 4
+
+			for i, c := range data {
+				if c >= 128 || c == 0 {
+					data = bytes.Clone(data)
+					for j := i; j < len(data); j++ {
+						if data[j] >= 128 || data[j] == 0 {
+							data[j] = 'a'
+						}
+					}
+
+					break
+				}
+			}
+		case 6:
+			args = []string{"jq", "-c", "{b,a}"}
+			value, _ := json.Marshal(string(data))
+			data = []byte(fmt.Sprintf("{\"a\":0,\"b\":1}\n{\"a\":%s,\"b\":\"x\\ny\"}\n", value))
+		case 7, 8:
+			path := filepath.Join(t.TempDir(), "two words")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			args = []string{"wc", []string{"-l", "--lines"}[k-7], path}
+			data = nil
+		}
+
+		p, err := planCommands([][]string{args}, true)
+		if err != nil || (p.Stages[0].Args == nil) != native {
+			t.Fatalf("routing %q: %v", args, err)
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+
+		run := func(cmd *exec.Cmd) ([]byte, int) {
+			cmd.Stdin = bytes.NewReader(data)
+
+			out, err := cmd.Output()
+			if cmd.ProcessState == nil || ctx.Err() != nil {
+				t.Fatal(err)
+			}
+
+			return out, cmd.ProcessState.ExitCode()
+		}
+
+		want, status := run(exec.CommandContext(ctx, args[0], args[1:]...))
+		if native {
+			args = append([]string{"--native-only"}, args...)
+		}
+
+		got, code := run(exec.CommandContext(ctx, exe, args...))
+		if status != code || !bytes.Equal(want, got) {
+			t.Fatalf("%q got %d %.150q want %d %.150q", args, code, got, status, want)
+		}
+	})
 }

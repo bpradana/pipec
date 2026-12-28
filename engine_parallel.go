@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"slices"
 	"sync"
 )
 
@@ -36,7 +37,8 @@ func boundary(f *os.File, pos, end int64) (int64, error) {
 func (a *accumulator) readFile(f *os.File) error {
 	serial := func() error { return a.readText(a.reader(f)) }
 
-	packable := len(a.Ops) == 0 && (a.Sink == "numeric" || a.Sink == "freq" || a.Sink == "unique")
+	lexical := a.Sink == "sort" || a.Sink == "freq" || a.Sink == "unique"
+	packable := lexical || len(a.Ops) == 0 && a.Sink == "numeric"
 
 	ordered := a.Sink == "head" && a.N >= 65536 && !a.byteMode
 	if a.Sink == "" && !a.byteMode {
@@ -69,7 +71,7 @@ func (a *accumulator) readFile(f *os.File) error {
 
 	size := stat.Size() - start
 
-	if packable && size >= 256<<10 && size <= maxPackedRows*21 {
+	if len(a.Ops) == 0 && packable && size >= 256<<10 && size <= maxPackedRows*21 {
 		keys, err := readPacked(f, start, size, a.Sink == "numeric")
 		if err != nil {
 			return err
@@ -79,6 +81,27 @@ func (a *accumulator) readFile(f *os.File) error {
 			a.packed = keys
 			_, err = f.Seek(stat.Size(), io.SeekStart)
 
+			return err
+		}
+	}
+
+	// Probe a separate accumulator. ReadAt leaves input untouched on rejection.
+	if lexical && size >= 256<<10 && size <= maxWideRows*17 {
+		trial := *a
+		trial.Ops = slices.Clone(a.Ops)
+		trial.patterns = slices.Clone(a.patterns)
+		trial.wide = make([]wideKey, 0, probeRows)
+		trial.wideEstimate = int(min(1<<20, size/9+1))
+
+		err := trial.readText(bufio.NewReaderSize(io.NewSectionReader(f, start, size), 256<<10))
+		if err == nil {
+			a.wide, a.widePrefix = trial.wide, trial.widePrefix
+			_, err = f.Seek(stat.Size(), io.SeekStart)
+
+			return err
+		}
+
+		if err != errWide {
 			return err
 		}
 	}

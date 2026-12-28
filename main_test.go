@@ -9,7 +9,7 @@ import (
 )
 
 func TestReject(t *testing.T) {
-	for _, src := range []string{"", "echo hi", "grep -F x > out", "wc -l; wc -l", "grep -F $(id)", "grep -F $HOME", "wc -l && wc -l", "cut -d , -f 0", "jq -r '.[ '", "sort -k2"} {
+	for _, src := range []string{"", "echo hi", "grep -F x > out", "wc -l; wc -l", "grep -F $(id)", "grep -F $HOME", "wc -l && wc -l", "cut -d , -f 0", "jq -r '.[ '", "sort -k2.3"} {
 		if _, err := parse(src, false); err == nil {
 			t.Errorf("accepted %q", src)
 		}

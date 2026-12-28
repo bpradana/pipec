@@ -258,7 +258,7 @@ func (a *accumulator) denseTop(f *os.File) (bool, error) {
 		key = func(i int) string { return d.base + strconv.Itoa(i) }
 	case !a.JSON && len(a.Ops) == 1:
 		cut := a.Ops[0]
-		if cut.Kind != "cut" || len(cut.Ranges) != 0 || len(cut.Fields) != 1 {
+		if cut.Suppress || cut.Kind != "cut" || len(cut.Ranges) != 0 || len(cut.Fields) != 1 {
 			return false, nil
 		}
 
@@ -309,7 +309,7 @@ func (a *accumulator) denseTop(f *os.File) (bool, error) {
 		}
 	case !a.JSON && len(a.Ops) == 2:
 		filter, cut := a.Ops[0], a.Ops[1]
-		if filter.Kind != "grep" || filter.Only || filter.Number || filter.Word || filter.Invert || cut.Kind != "cut" || cut.Delim-'0' <= 9 || len(cut.Ranges) > 0 || len(cut.Fields) != 1 || cut.Fields[0] != 1 {
+		if filter.Kind != "grep" || filter.Only || filter.Number || filter.Word || filter.Invert || cut.Suppress || cut.Kind != "cut" || cut.Delim-'0' <= 9 || len(cut.Ranges) > 0 || len(cut.Fields) != 1 || cut.Fields[0] != 1 {
 			return false, nil
 		}
 

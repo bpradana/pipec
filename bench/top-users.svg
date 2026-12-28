@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 222" role="img" aria-labelledby="title desc">
+  <title id="title">Top 10 users from one million log lines</title>
+  <desc id="desc">Median elapsed time in milliseconds over five runs. Shorter bars are faster.</desc>
+  <rect width="840" height="222" rx="16" fill="#111b29"/>
+  <g font-family="system-ui, sans-serif" font-size="17" fill="#e6edf5">
+    <text x="26" y="35" font-weight="700">Top 10 users · 1M log lines</text>
+    <text x="814" y="35" text-anchor="end" font-size="15" fill="#bac9db">Median time · lower is better</text>
+    <path d="M26 52H814" stroke="#304057"/>
+    <text x="26" y="87" font-weight="600" fill="#5ee1bd">pipec</text>
+    <rect x="140" y="74" width="11.98" height="14" rx="4" fill="#5ee1bd"/>
+    <text x="814" y="87" text-anchor="end" font-family="monospace" fill="#5ee1bd">16.9 ms</text>
+    <text x="26" y="124" font-weight="600" fill="#e6edf5">DuckDB</text>
+    <rect x="140" y="111" width="68.20" height="14" rx="4" fill="#829fc7"/>
+    <text x="814" y="124" text-anchor="end" font-family="monospace" fill="#e6edf5">96.2 ms</text>
+    <text x="26" y="161" font-weight="600" fill="#e6edf5">GNU tools</text>
+    <rect x="140" y="148" width="227.75" height="14" rx="4" fill="#829fc7"/>
+    <text x="814" y="161" text-anchor="end" font-family="monospace" fill="#e6edf5">321.2 ms</text>
+    <text x="26" y="198" font-weight="600" fill="#e6edf5">Miller</text>
+    <rect x="140" y="185" width="560.00" height="14" rx="4" fill="#829fc7"/>
+    <text x="814" y="198" text-anchor="end" font-family="monospace" fill="#e6edf5">789.9 ms</text>
+  </g>
+</svg>

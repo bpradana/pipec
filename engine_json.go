@@ -16,7 +16,7 @@ import (
 	"github.com/valyala/fastjson"
 )
 
-var projection = regexp.MustCompile(`^(?:\.|(?:\.[A-Za-z_][A-Za-z_0-9]*)+)$`)
+var projection = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^(?:\.|(?:\.[A-Za-z_][A-Za-z_0-9]*)+)$`) })
 
 // Reuse one replay buffer for decoder read-ahead. Nesting MultiReaders here
 // retains all prior readers on streams containing many malformed lines.
@@ -76,7 +76,7 @@ func lastField(obj *fastjson.Value, key string) *fastjson.Value {
 
 func (a *accumulator) readJSON(reader *bufio.Reader) (int, error) {
 	if b, err := reader.Peek(1); err == nil && b[0] == 0xef {
-		if bom, _ := reader.Peek(3); bytes.Equal(bom, []byte{0xef, 0xbb, 0xbf}) {
+		if bom, _ := reader.Peek(3); !a.jsonContinuation && bytes.Equal(bom, []byte{0xef, 0xbb, 0xbf}) {
 			_, _ = reader.Discard(3)
 		}
 	}
@@ -99,7 +99,7 @@ func (a *accumulator) readJSON(reader *bufio.Reader) (int, error) {
 		path   []string
 	)
 
-	direct := projection.MatchString(a.Query)
+	direct := projection().MatchString(a.Query)
 	if direct && a.Query != "." {
 		path = strings.Split(a.Query[1:], ".")
 	}
@@ -331,6 +331,29 @@ func (a *accumulator) jsonValue(value any, status *int) error {
 
 	if s, ok := value.(string); ok && a.Raw {
 		return a.rawString([]byte(s))
+	}
+
+	if obj, ok := value.(map[string]any); ok && len(a.ObjectFields) > 0 {
+		data := []byte{'{'}
+
+		for i, key := range a.ObjectFields {
+			if i > 0 {
+				data = append(data, ',')
+			}
+
+			data = append(data, '"')
+			data = append(data, key...)
+			data = append(data, '"', ':')
+
+			v, err := gojq.Marshal(obj[key])
+			if err != nil {
+				return err
+			}
+
+			data = append(data, v...)
+		}
+
+		return a.emitJSON(append(data, '}'))
 	}
 
 	data, err := gojq.Marshal(value)

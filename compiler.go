@@ -19,7 +19,7 @@ import (
 //go:embed engine*.go
 var sources embed.FS
 
-//go:embed literal_arm64.go literal_arm64.s
+//go:embed literal_arm64.go literal_arm64.s literal_amd64.go literal_amd64.s
 var vectorFiles embed.FS
 
 //go:embed go.mod
@@ -119,7 +119,7 @@ func build(code []byte, output string) error {
 	defer func() { _ = os.RemoveAll(dir) }()
 
 	files := map[string][]byte{"main.go": code, "go.mod": mod, "go.sum": sum}
-	for _, name := range []string{"literal_arm64.go", "literal_arm64.s"} {
+	for _, name := range []string{"literal_arm64.go", "literal_arm64.s", "literal_amd64.go", "literal_amd64.s"} {
 		files[name], err = vectorFiles.ReadFile(name)
 		if err != nil {
 			return err

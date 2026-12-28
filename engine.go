@@ -20,16 +20,20 @@ import (
 )
 
 type pipeline struct {
-	Stages        []plan
-	Inputs        []string
-	Stats         bool
-	Jobs, MaxKeys int
-	Memory        int64
+	Stages              []plan
+	Inputs              []string
+	Stats, WarnExternal bool
+	Jobs, MaxKeys       int
+	Memory              int64
 }
 type plan struct {
+	Before, After                               int
+	SortKeys                                    []sortKey
+	Separator                                   string
 	scratch                                     *[][]uint32
 	mapped                                      []byte
 	retain                                      *ranking
+	CountName, Reason                           string
 	ObjectFields                                []string
 	NotEqual                                    bool
 	maxKeys                                     int
@@ -48,6 +52,7 @@ type plan struct {
 	Sink                                        string
 }
 type operation struct {
+	Suppress           bool
 	Kind, Pattern      string
 	Ranges             [][2]int
 	Only, Word, Number bool
@@ -58,7 +63,7 @@ type operation struct {
 
 // Native groups share the current process. A pipe at each group boundary
 // preserves backpressure and allows external tools to inherit file descriptors.
-func supervise(stages []plan, input, output *os.File) int {
+func (p pipeline) supervise(stages []plan, input, output *os.File) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -161,6 +166,9 @@ func supervise(stages []plan, input, output *os.File) int {
 				return
 			}
 
+			if p.WarnExternal {
+				fmt.Fprintf(os.Stderr, "pipec: stage %d: external %q: %s\n", i+1, s.Args[0], s.Reason)
+			}
 			// Keep the output open until Wait reports the status. Downstream
 			// reducers must see a failure before they see EOF.
 			if i > 0 {
@@ -225,10 +233,14 @@ func supervise(stages []plan, input, output *os.File) int {
 }
 
 type accumulator struct {
-	dense   ranking
-	packed  []uint64
-	workers int
-	runs    *frequencyRuns
+	dense            ranking
+	jsonContinuation bool
+	widePrefix       []byte
+	wideEstimate     int
+	wide             []wideKey
+	packed           []uint64
+	workers          int
+	runs             *frequencyRuns
 	plan
 	out                *bufio.Writer
 	count              uint64
@@ -326,13 +338,19 @@ func (s plan) run(input *os.File, output *os.File) (status int) {
 
 	var err error
 
-	if done, e := a.denseTop(input); done || e != nil {
+	if s.Sink == "wc" || s.Sink == "gzip" || s.Sink == "context" || s.Sink == "delete" || s.Sink == "sed" {
+		err = a.stream(input)
+	} else if done, e := a.denseTop(input); done || e != nil {
 		err = e
 	} else if s.JSON {
-		var counted bool
+		var handled bool
 
-		counted, err = a.reduceJSONFile(input)
-		if !counted && err == nil {
+		handled, err = a.reduceJSONFile(input)
+		if !handled && err == nil {
+			handled, err = a.projectFile(input)
+		}
+
+		if !handled && err == nil {
 			if st, e := input.Stat(); e == nil && st.Mode().IsRegular() && st.Size() > 1<<20 && s.Sink != "head" {
 				a.workers = min(8, runtime.GOMAXPROCS(0))
 			}
@@ -467,6 +485,7 @@ func field(line []byte, delim byte, n int) []byte {
 	return line
 }
 
+var errWide = errors.New("unsupported packed key")
 var errDone = errors.New("head limit reached")
 
 func fields(line []byte, op operation, buf []byte) []byte {
@@ -513,7 +532,34 @@ func (a *accumulator) consume(line []byte) error {
 			continue
 		}
 
+		if op.Kind == "awk" {
+			line = awkField(line, op.Fields[0])
+			continue
+		}
+
+		if op.Kind == "chars" {
+			buf := a.buffers[i][:0]
+
+			for j, c := range line {
+				for _, r := range op.Ranges {
+					if j+1 >= r[0] && j+1 <= r[1] {
+						buf = append(buf, c)
+						break
+					}
+				}
+			}
+
+			a.buffers[i] = buf
+			line = buf
+
+			continue
+		}
+
 		if op.Kind == "cut" {
+			if op.Suppress && bytes.IndexByte(line, op.Delim) < 0 {
+				return nil
+			}
+
 			if len(op.Ranges) > 0 {
 				if bytes.IndexByte(line, op.Delim) >= 0 {
 					a.buffers[i] = rangeFields(line, *op, a.buffers[i][:0])
@@ -585,10 +631,14 @@ func (a *accumulator) consume(line []byte) error {
 	}
 
 	a.emitted = true
+	if a.wide != nil {
+		return a.addWide(line)
+	}
+
 	switch a.Sink {
 	case "numeric", "numericTop", "lexTop":
 		a.addNumber(line)
-	case "sort":
+	case "sort", "keysort":
 		a.rows = append(a.rows, string(line))
 	case "tail":
 		if a.N == 0 {

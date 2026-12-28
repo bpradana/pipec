@@ -26,7 +26,7 @@ func TestDenseAddresses(t *testing.T) {
 
 func TestVectorLineStarts(t *testing.T) {
 	if maskBlocks == nil {
-		t.Skip("ARM64 vector scan")
+		t.Skip("vector scan unavailable")
 	}
 
 	for _, needle := range []string{" 50", "abc", "aaa"} {

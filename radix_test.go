@@ -64,6 +64,9 @@ func TestPackedFile(t *testing.T) {
 		{"sort -rn", "0\n-9223372036854775808\n9223372036854775807\n-7", true},
 		{"sort -rn", "0004\n2.50\n-0\n999999999999999999999999", false},
 		{"sort -u", "a\x00b\n", false},
+		{"sort -r", "1234567890123456\n1234567890123456\n\nabc", false},
+		{"sort | uniq -c", "123456789\n123456789\n1234567891234567", false},
+		{"sort -u", "12345678901234567\n", false},
 		{"sort | uniq -c", strings.Repeat("z", 300000), false},
 		{"grep -F 77 | sort -u", "a", false},
 	} {
@@ -148,6 +151,7 @@ func BenchmarkShuffledSort(b *testing.B) {
 		rows        int
 	}{
 		{"unique", "sort -u", 2000000},
+		{"long", "sort | uniq -c", 1000000},
 		{"frequency", "sort | uniq -c", 2000000},
 		{"numeric", "sort -rn", 1000000},
 	} {
@@ -165,7 +169,12 @@ func BenchmarkShuffledSort(b *testing.B) {
 			defer func() { _ = input.Close() }()
 
 			w := bufio.NewWriter(input)
+
 			for _, i := range rand.New(rand.NewPCG(73, 1)).Perm(tc.rows) {
+				if tc.name == "long" {
+					i += 100000000
+				}
+
 				if _, err := fmt.Fprintln(w, i); err != nil {
 					b.Fatal(err)
 				}
@@ -213,5 +222,37 @@ func TestParallelRadix(t *testing.T) {
 		if !slices.Equal(parallelRadix(keys, 6), want) {
 			t.Fatalf("mask %x", mask)
 		}
+	}
+}
+
+func TestWideSharedPrefix(t *testing.T) {
+	prefix := "log/request/2026/"
+
+	var out bytes.Buffer
+
+	a := accumulator{plan: plan{Sink: "freq"}, wide: make([]wideKey, 0, 4), out: bufio.NewWriter(&out)}
+	for _, suffix := range []string{"1234567890abcdef", "", "a", "a"} {
+		if err := a.addWide([]byte(prefix + suffix)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, bad := range []string{"log", "other/", "log/request/2027/foo", prefix + "0123456789abcdefg", prefix + "\x00"} {
+		if a.addWide([]byte(bad)) != errWide {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+
+	if e := a.writeWide(); e != nil {
+		t.Fatal(e)
+	}
+
+	if e := a.out.Flush(); e != nil {
+		t.Fatal(e)
+	}
+
+	want := "      1 " + prefix + "\n      1 " + prefix + "1234567890abcdef\n      2 " + prefix + "a\n"
+	if out.String() != want {
+		t.Fatalf("got %q", out.String())
 	}
 }

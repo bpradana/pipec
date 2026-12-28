@@ -11,6 +11,7 @@ import (
 // A sequence of literals separated by .* can be searched from left to right.
 // The first occurrence leaves the longest possible tail for the next literal.
 type matcher struct {
+	required       []byte
 	alternatives   [][]byte
 	fallback       *regexp.Regexp
 	parts          [][]byte
@@ -25,6 +26,7 @@ func compileMatcher(pattern string) matcher {
 		return fallback
 	}
 
+	fallback.required = requiredLiteral(expr)
 	for expr.Op == syntax.OpCapture {
 		expr = expr.Sub[0]
 	}
@@ -102,7 +104,7 @@ func (m matcher) match(line []byte) bool {
 	}
 
 	if m.fallback != nil {
-		return m.fallback.Match(line)
+		return (len(m.required) == 0 || bytes.Contains(line, m.required)) && m.fallback.Match(line)
 	}
 
 	for i, part := range m.parts {
@@ -173,4 +175,36 @@ func containsLiteral(line, pattern []byte) bool {
 	}
 
 	return bytes.Contains(line, pattern)
+}
+
+// Only descend through mandatory children. Optional branches cannot
+// safely reject a line before the full regexp runs.
+func requiredLiteral(e *syntax.Regexp) []byte {
+	switch e.Op {
+	case syntax.OpLiteral:
+		if e.Flags&syntax.FoldCase == 0 && len(e.Rune) >= 3 {
+			for _, r := range e.Rune {
+				if r > 127 {
+					return nil
+				}
+			}
+
+			return []byte(string(e.Rune))
+		}
+	case syntax.OpConcat, syntax.OpCapture, syntax.OpPlus, syntax.OpRepeat:
+		if e.Op == syntax.OpRepeat && e.Min == 0 {
+			return nil
+		}
+
+		var best []byte
+		for _, child := range e.Sub {
+			if v := requiredLiteral(child); len(v) > len(best) {
+				best = v
+			}
+		}
+
+		return best
+	}
+
+	return nil
 }
