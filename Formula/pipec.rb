@@ -1,8 +1,8 @@
 class Pipec < Formula
   desc "Run and compile Unix pipelines"
   homepage "https://github.com/bpradana/pipec"
-  url "https://github.com/bpradana/pipec/archive/refs/tags/v1.3.0.tar.gz"
-  sha256 "ee48443d080f5001cc4b170e8a65ec5bd3d520a9472e57902d9107957e1ba28e"
+  url "https://github.com/bpradana/pipec/archive/refs/tags/v1.3.1.tar.gz"
+  sha256 "c7cf9c6f43e6c33fdaac26489456c092a2ceb5a9b056f0c0e7a9b1b848624ded"
   head "https://github.com/bpradana/pipec.git", branch: "main"
   license "MIT"
 
